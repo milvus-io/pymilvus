@@ -2,6 +2,7 @@ import datetime
 
 import numpy as np
 import pytest
+from pymilvus import AnnSearchRequest, RRFRanker
 from pymilvus.client.check import (
     ParamChecker,
     check_id_and_data,
@@ -32,6 +33,8 @@ from pymilvus.client.check import (
     is_legal_privilege_group,
     is_legal_privileges,
     is_legal_replica_number,
+    is_legal_reqs,
+    is_legal_rerank,
     is_legal_role_name,
     is_legal_round_decimal,
     is_legal_table_name,
@@ -474,3 +477,44 @@ class TestMilvusClientCheck:
     def test_validate_noneable_param_wrong_type_raises(self):
         with pytest.raises(ParamError):
             validate_noneable_param("foo", 123, str)
+
+
+class TestHybridSearchParamCheck:
+    def test_valid_reqs(self):
+        req = AnnSearchRequest(
+            data=[[0.1, 0.2]], anns_field="v", param={"metric_type": "L2"}, limit=10
+        )
+        assert is_legal_reqs([req]) is True
+        assert is_legal_reqs([]) is True
+        check_pass_param(reqs=[req])
+        check_pass_param(reqs=[])
+
+    def test_invalid_reqs(self):
+        assert is_legal_reqs(1) is False
+        assert is_legal_reqs("12-s") is False
+        assert is_legal_reqs([1]) is False
+        assert is_legal_reqs(["abc"]) is False
+        assert is_legal_reqs(None) is False
+        with pytest.raises(ParamError, match="`reqs` value 1 is illegal"):
+            check_pass_param(reqs=1)
+        with pytest.raises(ParamError, match="`reqs` value 12-s is illegal"):
+            check_pass_param(reqs="12-s")
+        with pytest.raises(ParamError, match=r"`reqs` value \[1\] is illegal"):
+            check_pass_param(reqs=[1])
+
+    def test_valid_rerank(self):
+        ranker = RRFRanker()
+        assert is_legal_rerank(ranker) is True
+        assert is_legal_rerank(None) is True
+        check_pass_param(rerank=ranker)
+        check_pass_param(rerank=None)
+        check_pass_param(ranker=ranker)
+
+    def test_invalid_rerank(self):
+        assert is_legal_rerank(1) is False
+        assert is_legal_rerank("1") is False
+        assert is_legal_rerank([1]) is False
+        with pytest.raises(ParamError, match="`rerank` value 1 is illegal"):
+            check_pass_param(rerank=1)
+        with pytest.raises(ParamError, match="`ranker` value 1 is illegal"):
+            check_pass_param(ranker=1)
