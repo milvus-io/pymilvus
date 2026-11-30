@@ -8,6 +8,7 @@ import asyncio
 import contextlib
 import logging
 import pathlib
+import sys
 import threading
 import time
 import weakref
@@ -173,9 +174,16 @@ class ConnectionConfig:
                     server_manager_instance,
                 )
             except ImportError as e:
+                if sys.version_info < (3, 10):
+                    raise ConnectionConfigException(
+                        message="milvus-lite is required for local database connections, "
+                        "and milvus-lite>=3.0.0 requires Python 3.10 or newer. "
+                        "Please upgrade Python to 3.10+ and install it with: "
+                        "pip install 'pymilvus[milvus_lite]'"
+                    ) from e
                 raise ConnectionConfigException(
                     message="milvus-lite is required for local database connections. "
-                    "Please install it with: pip install pymilvus[milvus_lite]"
+                    "Please install it with: pip install 'pymilvus[milvus_lite]'"
                 ) from e
             local_uri = server_manager_instance.start_and_get_uri(uri)
             if local_uri is None:
