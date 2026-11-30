@@ -525,6 +525,16 @@ class TestConnectMilvusLite:
                 connections.connect("lite_test", uri=db_path)
             assert "milvus-lite" in excinfo.value.message.lower()
 
+    def test_milvus_lite_import_fails_python_39_mentions_upgrade(self, tmp_path):
+        """When milvus_lite import fails on Python <3.10, mention Python 3.10+ requirement."""
+        db_path = str(tmp_path / "test.db")
+        with mock.patch("pymilvus.orm.connections.sys.version_info", (3, 9, 18)):
+            with mock.patch.dict(
+                "sys.modules", {"milvus_lite": None, "milvus_lite.server_manager": None}
+            ):
+                with pytest.raises(MilvusException, match=r"Python 3\.10 or newer"):
+                    connections.connect("lite_test", uri=db_path)
+
     def test_milvus_lite_server_returns_none_raises(self, tmp_path):
         """When server_manager returns None URI, should raise ConnectionConfigException."""
         db_path = str(tmp_path / "test.db")
