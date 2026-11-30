@@ -148,14 +148,28 @@ class TestConnectionConfig:
             raw.pool_key
             != ConnectionConfig.from_uri(uri, channel=Mock(), grpc_options=raw_options).pool_key
         )
-        masked = ConnectionConfig.from_uri(uri, grpc_options={**raw_options, enabled_key: 7})
-        assert raw.pool_key != masked.pool_key
+        all_enabled = ConnectionConfig.from_uri(
+            uri, grpc_compression="gzip", grpc_options={enabled_key: 7}
+        )
+        gzip_only = ConnectionConfig.from_uri(
+            uri, grpc_compression="gzip", grpc_options={enabled_key: 5}
+        )
+        assert all_enabled.pool_key == raw.pool_key
+        assert gzip_only.pool_key != raw.pool_key
         raw_options[default_key] = 0
         assert raw.pool_key == config.pool_key
 
         for conflicting in [{default_key: 0}, {enabled_key: 1}]:
             with pytest.raises(ConnectionConfigException):
                 ConnectionConfig.from_uri(uri, grpc_compression="gzip", grpc_options=conflicting)
+
+    @pytest.mark.parametrize("mask", ["1", "7", "0x7", None])
+    def test_explicit_compression_requires_integer_mask(self, mask):
+        options = {"grpc.compression_enabled_algorithms_bitset": mask}
+        with pytest.raises(ConnectionConfigException, match="must be an integer bitmask"):
+            ConnectionConfig.from_uri(
+                "http://localhost:19530", grpc_compression="gzip", grpc_options=options
+            )
 
     @pytest.mark.parametrize(
         "uri,token,db_name,expected",

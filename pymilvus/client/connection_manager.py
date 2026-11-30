@@ -36,6 +36,7 @@ logger = logging.getLogger(__name__)
 DEFAULT_PORT = 19530
 _DEFAULT_COMPRESSION = "grpc.default_compression_algorithm"
 _ENABLED_COMPRESSIONS = "grpc.compression_enabled_algorithms_bitset"
+_ALL_COMPRESSIONS = sum(1 << algorithm for algorithm in grpc.Compression)
 
 
 @dataclass
@@ -69,10 +70,13 @@ class ConnectionConfig:
         kwargs = self.get_handler_kwargs()
         options = kwargs.get("grpc_options", {})
         channel = kwargs.get("channel")
+        mask = options.get(_ENABLED_COMPRESSIONS)
+        if isinstance(mask, int) and mask == _ALL_COMPRESSIONS:
+            mask = None
         return (
             self.key,
             options.get(_DEFAULT_COMPRESSION, 0),
-            options.get(_ENABLED_COMPRESSIONS),
+            mask,
             id(channel) if channel is not None else None,
         )
 
@@ -125,11 +129,16 @@ class ConnectionConfig:
                 raise ConnectionConfigException(
                     message=f"{_DEFAULT_COMPRESSION} conflicts with grpc_compression"
                 )
-            mask = options.get(_ENABLED_COMPRESSIONS)
-            if mask is not None and not (int(mask) & (1 << algorithm)):
-                raise ConnectionConfigException(
-                    message="grpc_options disables the requested gzip codec"
-                )
+            if _ENABLED_COMPRESSIONS in options:
+                mask = options[_ENABLED_COMPRESSIONS]
+                if not isinstance(mask, int):
+                    raise ConnectionConfigException(
+                        message=f"{_ENABLED_COMPRESSIONS} must be an integer bitmask"
+                    )
+                if not (mask & (1 << algorithm)):
+                    raise ConnectionConfigException(
+                        message="grpc_options disables the requested gzip codec"
+                    )
             options[_DEFAULT_COMPRESSION] = int(algorithm)
 
         # --- Milvus-Lite: rewrite .db URIs to a local gRPC endpoint ---
