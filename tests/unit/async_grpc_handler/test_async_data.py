@@ -6,6 +6,7 @@ Coverage: Insert, delete, upsert, query, search, flush, compaction.
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from grpc._cython import cygrpc
 from pymilvus import FieldOp
 from pymilvus.client.abstract import AnnSearchRequest
 from pymilvus.client.async_grpc_handler import AsyncGrpcHandler
@@ -46,7 +47,11 @@ class TestAsyncGrpcHandlerDataOps:
         with patch("pymilvus.client.async_grpc_handler.check_status"), patch(
             "pymilvus.client.async_grpc_handler.ts_utils.update_collection_ts"
         ):
-            result = await handler.insert_rows("test_coll", [{"id": 1, "vector": [0.1, 0.2]}])
+            result = await handler.insert_rows(
+                "test_coll", [{"id": 1, "vector": [0.1, 0.2]}], grpc_compression="identity"
+            )
+            metadata = dict(mock_stub.Insert.await_args.kwargs["metadata"])
+            assert metadata[cygrpc.GRPC_COMPRESSION_REQUEST_ALGORITHM_MD_KEY] == "identity"
             assert result is not None
 
     @pytest.mark.asyncio
@@ -362,9 +367,13 @@ class TestAsyncGrpcHandlerSearch:
                 param={"metric_type": "L2"},
                 limit=10,
                 data=[embedding_list],
+                grpc_compression="gzip",
             )
+            metadata = dict(mock_stub.Search.await_args.kwargs["metadata"])
+            assert metadata[cygrpc.GRPC_COMPRESSION_REQUEST_ALGORITHM_MD_KEY] == "gzip"
 
             call_kwargs = mock_prepare.search_requests_with_expr.call_args[1]
+            assert "grpc_compression" not in call_kwargs
             assert call_kwargs.get("is_embedding_list") is True
 
     @pytest.mark.asyncio
