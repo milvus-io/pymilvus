@@ -37,6 +37,22 @@ DEFAULT_PORT = 19530
 _DEFAULT_COMPRESSION = "grpc.default_compression_algorithm"
 _ENABLED_COMPRESSIONS = "grpc.compression_enabled_algorithms_bitset"
 _ALL_COMPRESSIONS = sum(1 << algorithm for algorithm in grpc.Compression)
+_COMPRESSION_ALGORITHMS = {
+    "identity": grpc.Compression.NoCompression,
+    "deflate": grpc.Compression.Deflate,
+    "gzip": grpc.Compression.Gzip,
+}
+
+
+def _parse_compression_algorithm(value: object) -> Optional[int]:
+    """Read an integer or a wire name, as grpcio does for this channel option."""
+    if isinstance(value, int):
+        return int(value)
+    if isinstance(value, bytes):
+        value = value.decode("ascii", errors="replace")
+    if isinstance(value, str):
+        return _COMPRESSION_ALGORITHMS.get(value)
+    return None
 
 
 @dataclass
@@ -70,12 +86,13 @@ class ConnectionConfig:
         kwargs = self.get_handler_kwargs()
         options = kwargs.get("grpc_options", {})
         channel = kwargs.get("channel")
+        algorithm = _parse_compression_algorithm(options.get(_DEFAULT_COMPRESSION))
         mask = options.get(_ENABLED_COMPRESSIONS)
-        if isinstance(mask, int) and mask == _ALL_COMPRESSIONS:
+        if not isinstance(mask, int) or mask == _ALL_COMPRESSIONS:
             mask = None
         return (
             self.key,
-            options.get(_DEFAULT_COMPRESSION, 0),
+            algorithm if algorithm is not None else grpc.Compression.NoCompression,
             mask,
             id(channel) if channel is not None else None,
         )
@@ -125,7 +142,10 @@ class ConnectionConfig:
                 )
             algorithm = grpc.Compression.Gzip
             options = kwargs.setdefault("grpc_options", {})
-            if options.get(_DEFAULT_COMPRESSION, algorithm) != algorithm:
+            configured_algorithm = _parse_compression_algorithm(
+                options.get(_DEFAULT_COMPRESSION, algorithm)
+            )
+            if configured_algorithm != algorithm:
                 raise ConnectionConfigException(
                     message=f"{_DEFAULT_COMPRESSION} conflicts with grpc_compression"
                 )

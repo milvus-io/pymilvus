@@ -156,12 +156,31 @@ class TestConnectionConfig:
         )
         assert all_enabled.pool_key == raw.pool_key
         assert gzip_only.pool_key != raw.pool_key
+        ignored_mask = ConnectionConfig.from_uri(
+            uri, grpc_options={**raw_options, enabled_key: 5.0}
+        )
+        assert ignored_mask.pool_key == raw.pool_key
         raw_options[default_key] = 0
         assert raw.pool_key == config.pool_key
 
-        for conflicting in [{default_key: 0}, {enabled_key: 1}]:
+        for conflicting in [
+            {default_key: 0},
+            {default_key: "deflate"},
+            {default_key: 2.0},
+            {enabled_key: 1},
+        ]:
             with pytest.raises(ConnectionConfigException):
                 ConnectionConfig.from_uri(uri, grpc_compression="gzip", grpc_options=conflicting)
+
+    @pytest.mark.parametrize("algorithm", ["gzip", b"gzip"])
+    def test_gzip_wire_name_agrees_with_explicit_compression(self, algorithm):
+        uri = "http://localhost:19530"
+        default_key = "grpc.default_compression_algorithm"
+        options = {default_key: algorithm}
+        raw = ConnectionConfig.from_uri(uri, grpc_options=options)
+        explicit = ConnectionConfig.from_uri(uri, grpc_compression="gzip", grpc_options=options)
+        assert raw.pool_key == explicit.pool_key
+        assert explicit.get_handler_kwargs()["grpc_options"][default_key] == grpc.Compression.Gzip
 
     @pytest.mark.parametrize("mask", ["1", "7", "0x7", None])
     def test_explicit_compression_requires_integer_mask(self, mask):
