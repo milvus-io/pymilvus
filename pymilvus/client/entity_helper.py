@@ -145,8 +145,9 @@ def sparse_rows_to_proto(data: SparseMatrixInputType) -> schema_types.SparseFloa
             if SciPyHelper.is_scipy_sparse(row_data):
                 if row_data.shape[0] != 1:
                     raise ParamError(message="invalid input for sparse float vector: expect 1 row")
-                dim = max(dim, row_data.shape[1])
-                result.contents.append(sparse_float_row_to_bytes(row_data.indices, row_data.data))
+                csr_row = row_data.tocsr()
+                dim = max(dim, csr_row.shape[1])
+                result.contents.append(sparse_float_row_to_bytes(csr_row.indices, csr_row.data))
             else:
                 indices = []
                 values = []
