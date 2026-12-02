@@ -117,6 +117,79 @@ def reset_connection_managers():
 class TestConnectionConfig:
     """Tests for ConnectionConfig dataclass."""
 
+    @pytest.mark.parametrize("client_cls", [MilvusClient, AsyncMilvusClient])
+    @pytest.mark.parametrize("codec", ["deflate", "zstd"])
+    def test_unsupported_compression_fails_before_connecting(self, client_cls, codec):
+        with pytest.raises(
+            ConnectionConfigException, match=f"Unsupported grpc_compression '{codec}'"
+        ):
+            client_cls(uri="http://localhost:19530", grpc_compression=codec)
+
+    @pytest.mark.parametrize("client_cls", [MilvusClient, AsyncMilvusClient])
+    def test_explicit_compression_rejects_external_channel(self, client_cls):
+        with pytest.raises(ConnectionConfigException, match="externally supplied channel"):
+            client_cls(uri="http://localhost:19530", channel=Mock(), grpc_compression="gzip")
+
+    def test_compression_options_and_pooling(self):
+        algorithm = grpc.Compression.Gzip
+        uri = "http://localhost:19530"
+        default_key = "grpc.default_compression_algorithm"
+        enabled_key = "grpc.compression_enabled_algorithms_bitset"
+        options = {"grpc.keepalive_time_ms": 30000}
+        config = ConnectionConfig.from_uri(uri, grpc_compression="gzip", grpc_options=options)
+        assert config.get_handler_kwargs()["grpc_options"] == {**options, default_key: algorithm}
+        assert default_key not in options
+
+        raw_options = {default_key: int(algorithm)}
+        raw = ConnectionConfig.from_uri(uri, grpc_options=raw_options)
+        assert raw.pool_key == config.pool_key
+        assert config.pool_key != ConnectionConfig.from_uri(uri).pool_key
+        assert (
+            raw.pool_key
+            != ConnectionConfig.from_uri(uri, channel=Mock(), grpc_options=raw_options).pool_key
+        )
+        all_enabled = ConnectionConfig.from_uri(
+            uri, grpc_compression="gzip", grpc_options={enabled_key: 7}
+        )
+        gzip_only = ConnectionConfig.from_uri(
+            uri, grpc_compression="gzip", grpc_options={enabled_key: 5}
+        )
+        assert all_enabled.pool_key == raw.pool_key
+        assert gzip_only.pool_key != raw.pool_key
+        ignored_mask = ConnectionConfig.from_uri(
+            uri, grpc_options={**raw_options, enabled_key: 5.0}
+        )
+        assert ignored_mask.pool_key == raw.pool_key
+        raw_options[default_key] = 0
+        assert raw.pool_key == config.pool_key
+
+        for conflicting in [
+            {default_key: 0},
+            {default_key: "deflate"},
+            {default_key: 2.0},
+            {enabled_key: 1},
+        ]:
+            with pytest.raises(ConnectionConfigException):
+                ConnectionConfig.from_uri(uri, grpc_compression="gzip", grpc_options=conflicting)
+
+    @pytest.mark.parametrize("algorithm", ["gzip", b"gzip"])
+    def test_gzip_wire_name_agrees_with_explicit_compression(self, algorithm):
+        uri = "http://localhost:19530"
+        default_key = "grpc.default_compression_algorithm"
+        options = {default_key: algorithm}
+        raw = ConnectionConfig.from_uri(uri, grpc_options=options)
+        explicit = ConnectionConfig.from_uri(uri, grpc_compression="gzip", grpc_options=options)
+        assert raw.pool_key == explicit.pool_key
+        assert explicit.get_handler_kwargs()["grpc_options"][default_key] == grpc.Compression.Gzip
+
+    @pytest.mark.parametrize("mask", ["1", "7", "0x7", None])
+    def test_explicit_compression_requires_integer_mask(self, mask):
+        options = {"grpc.compression_enabled_algorithms_bitset": mask}
+        with pytest.raises(ConnectionConfigException, match="must be an integer bitmask"):
+            ConnectionConfig.from_uri(
+                "http://localhost:19530", grpc_compression="gzip", grpc_options=options
+            )
+
     @pytest.mark.parametrize(
         "uri,token,db_name,expected",
         [
