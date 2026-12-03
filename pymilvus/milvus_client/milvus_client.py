@@ -61,8 +61,13 @@ def _filter_params_to_expr_params(kwargs: Dict[str, Any]) -> Dict[str, Any]:
 
     ``search``, ``query`` and ``delete`` do this inline; the iterators pass ``kwargs`` on as
     RPC options, so without it the template values never reach the server.
+
+    Passing both names raises ``TypeError``, as ``search``, ``query`` and ``delete`` already do.
     """
     if "filter_params" in kwargs:
+        if "expr_params" in kwargs:
+            msg = "filter_params and expr_params are aliases; pass only one of them"
+            raise TypeError(msg)
         kwargs = dict(kwargs)
         kwargs["expr_params"] = kwargs.pop("filter_params")
     return kwargs
@@ -663,6 +668,7 @@ class MilvusClient(BaseMilvusClient):
         if filter is not None and not isinstance(filter, str):
             raise DataTypeNotMatchException(message=ExceptionsMessage.ExprType % type(filter))
 
+        kwargs = _filter_params_to_expr_params(kwargs)
         conn = self._get_connection()
         context = self._generate_call_context(**kwargs)
         # set up schema for iterator from cache
@@ -673,7 +679,7 @@ class MilvusClient(BaseMilvusClient):
             **kwargs,
         )
 
-        kwargs = self._with_cluster_id(_filter_params_to_expr_params(kwargs))
+        kwargs = self._with_cluster_id(kwargs)
         return QueryIterator(
             handler=conn,
             context=context,

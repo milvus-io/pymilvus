@@ -1388,6 +1388,33 @@ class TestMilvusClientSearchOps:
         assert rpc_options["expr_params"] == {"n": 10}
         assert "filter_params" not in rpc_options
 
+    @pytest.mark.parametrize(
+        "method,iterator,call_kwargs",
+        [
+            pytest.param("query_iterator", "QueryIterator", {}, id="query_iterator"),
+            pytest.param(
+                "search_iterator", "SearchIteratorV2", {"data": [[0.1, 0.2]]}, id="search_iterator"
+            ),
+        ],
+    )
+    def test_iterator_rejects_both_filter_params_and_expr_params(
+        self, mc, method, iterator, call_kwargs
+    ):
+        client, handler = mc
+        with patch(f"pymilvus.milvus_client.milvus_client.{iterator}") as mock_iter, pytest.raises(
+            TypeError, match="filter_params and expr_params"
+        ):
+            getattr(client, method)(
+                "col",
+                filter="id < {n}",
+                filter_params={"n": 10},
+                expr_params={"n": 20},
+                **call_kwargs,
+            )
+
+        mock_iter.assert_not_called()
+        handler._get_schema.assert_not_called()
+
 
 class TestMilvusClientSession:
     @pytest.mark.parametrize(
