@@ -271,6 +271,11 @@ class MilvusServiceStub(object):
                 request_serializer=milvus__pb2.UpsertRequest.SerializeToString,
                 response_deserializer=milvus__pb2.MutationResult.FromString,
                 _registered_method=True)
+        self.Update = channel.unary_unary(
+                '/milvus.proto.milvus.MilvusService/Update',
+                request_serializer=milvus__pb2.UpdateRequest.SerializeToString,
+                response_deserializer=milvus__pb2.MutationResult.FromString,
+                _registered_method=True)
         self.Search = channel.unary_unary(
                 '/milvus.proto.milvus.MilvusService/Search',
                 request_serializer=milvus__pb2.SearchRequest.SerializeToString,
@@ -1080,6 +1085,12 @@ class MilvusServiceServicer(object):
         raise NotImplementedError('Method not implemented!')
 
     def Upsert(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def Update(self, request, context):
         """Missing associated documentation comment in .proto file."""
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')
@@ -1996,6 +2007,11 @@ def add_MilvusServiceServicer_to_server(servicer, server):
             'Upsert': grpc.unary_unary_rpc_method_handler(
                     servicer.Upsert,
                     request_deserializer=milvus__pb2.UpsertRequest.FromString,
+                    response_serializer=milvus__pb2.MutationResult.SerializeToString,
+            ),
+            'Update': grpc.unary_unary_rpc_method_handler(
+                    servicer.Update,
+                    request_deserializer=milvus__pb2.UpdateRequest.FromString,
                     response_serializer=milvus__pb2.MutationResult.SerializeToString,
             ),
             'Search': grpc.unary_unary_rpc_method_handler(
@@ -3792,6 +3808,33 @@ class MilvusService(object):
             target,
             '/milvus.proto.milvus.MilvusService/Upsert',
             milvus__pb2.UpsertRequest.SerializeToString,
+            milvus__pb2.MutationResult.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def Update(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/milvus.proto.milvus.MilvusService/Update',
+            milvus__pb2.UpdateRequest.SerializeToString,
             milvus__pb2.MutationResult.FromString,
             options,
             channel_credentials,

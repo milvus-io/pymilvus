@@ -5,7 +5,11 @@ import orjson
 import pytest
 from pymilvus import DataType, Function, FunctionType
 from pymilvus.client.abstract import BaseRanker
-from pymilvus.client.constants import QUERY_ITER_LAST_ELEMENT_OFFSET, QUERY_ITER_LAST_PK
+from pymilvus.client.constants import (
+    ITER_SEARCH_CURSOR_KEY,
+    QUERY_ITER_LAST_ELEMENT_OFFSET,
+    QUERY_ITER_LAST_PK,
+)
 from pymilvus.client.prepare import Prepare
 from pymilvus.client.types import PlaceholderType
 from pymilvus.exceptions import ParamError
@@ -168,6 +172,30 @@ class TestSearchRequestsWithExpr:
             **kwargs,
         )
         assert req is not None
+
+    def test_search_with_iter_cursor_param(self, basic_search_params):
+        """Test search forwards non-empty search_iter_cursor and omits empty cursor."""
+        req = Prepare.search_requests_with_expr(
+            collection_name="test",
+            data=[[1.0, 2.0]],
+            anns_field="vector",
+            param=basic_search_params,
+            limit=10,
+            **{ITER_SEARCH_CURSOR_KEY: "c1:page1"},
+        )
+        params = {kv.key: kv.value for kv in req.search_params}
+        assert params[ITER_SEARCH_CURSOR_KEY] == "c1:page1"
+
+        empty_req = Prepare.search_requests_with_expr(
+            collection_name="test",
+            data=[[1.0, 2.0]],
+            anns_field="vector",
+            param=basic_search_params,
+            limit=10,
+            **{ITER_SEARCH_CURSOR_KEY: ""},
+        )
+        empty_params = {kv.key: kv.value for kv in empty_req.search_params}
+        assert ITER_SEARCH_CURSOR_KEY not in empty_params
 
     def test_search_with_cluster_id_param(self, basic_search_params):
         """Test search carries cluster_id in search_params."""
