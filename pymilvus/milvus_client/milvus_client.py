@@ -87,7 +87,8 @@ class MilvusClient(BaseMilvusClient):
                 persistently in that file. The file is created if it does not
                 exist; its parent directory must already exist. Install the
                 optional dependency with `pip install 'pymilvus[milvus_lite]'`.
-                Milvus Lite is not supported on Windows.
+                Milvus Lite 3.x requires Python 3.10 or newer and supports
+                Linux, macOS, and Windows.
             grpc_compression (str, optional): Set to "gzip" to compress outgoing gRPC messages.
                 Defaults to None.
             timeout (float, optional): What timeout to use for function calls. Defaults
