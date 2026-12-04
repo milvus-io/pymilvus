@@ -11,7 +11,7 @@ from pymilvus.client.abstract import AnnSearchRequest
 from pymilvus.client.async_grpc_handler import AsyncGrpcHandler
 from pymilvus.client.embedding_list import EmbeddingList
 from pymilvus.client.types import DataType
-from pymilvus.exceptions import MilvusException
+from pymilvus.exceptions import MilvusException, ParamError
 from pymilvus.grpc_gen import schema_pb2
 
 
@@ -415,6 +415,42 @@ class TestAsyncGrpcHandlerSearch:
                 collection_name="test_collection",
                 reqs=[ann_req],
                 rerank=mock_ranker,
+                limit=10,
+            )
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("invalid_reqs", [1, "12-s", [1], ["abc"], None])
+    async def test_hybrid_search_invalid_reqs(self, invalid_reqs) -> None:
+        mock_channel = MagicMock()
+        mock_channel._unary_unary_interceptors = []
+        handler = AsyncGrpcHandler(channel=mock_channel)
+        handler._is_channel_ready = True
+        with pytest.raises(ParamError, match=r"`reqs` value .* is illegal"):
+            await handler.hybrid_search(
+                collection_name="test_collection",
+                reqs=invalid_reqs,
+                rerank=None,
+                limit=10,
+            )
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("invalid_rerank", [1, "1", [1]])
+    async def test_hybrid_search_invalid_rerank(self, invalid_rerank) -> None:
+        mock_channel = MagicMock()
+        mock_channel._unary_unary_interceptors = []
+        handler = AsyncGrpcHandler(channel=mock_channel)
+        handler._is_channel_ready = True
+        ann_req = AnnSearchRequest(
+            data=[[0.1, 0.2]],
+            anns_field="embedding",
+            param={"metric_type": "L2"},
+            limit=10,
+        )
+        with pytest.raises(ParamError, match=r"`rerank` value .* is illegal"):
+            await handler.hybrid_search(
+                collection_name="test_collection",
+                reqs=[ann_req],
+                rerank=invalid_rerank,
                 limit=10,
             )
 
