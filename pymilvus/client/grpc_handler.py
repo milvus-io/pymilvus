@@ -2296,19 +2296,28 @@ class GrpcHandler:
         **kwargs,
     ):
         flush_ret = False
-        start = time.time()
+        deadline = time.monotonic() + timeout if timeout is not None else None
         while not flush_ret:
+            remaining = None
+            if deadline is not None:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise MilvusException(
+                        message=f"wait for flush timeout, collection: {collection_name}, flusht_ts: {flush_ts}"
+                    )
             flush_ret = self.get_flush_state(
-                segment_ids, collection_name, flush_ts, timeout, context=context, **kwargs
+                segment_ids, collection_name, flush_ts, remaining, context=context, **kwargs
             )
-            end = time.time()
-            if timeout is not None and end - start > timeout:
-                raise MilvusException(
-                    message=f"wait for flush timeout, collection: {collection_name}, flusht_ts: {flush_ts}"
-                )
-
             if not flush_ret:
-                time.sleep(0.5)
+                if deadline is not None:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise MilvusException(
+                            message=f"wait for flush timeout, collection: {collection_name}, flusht_ts: {flush_ts}"
+                        )
+                    time.sleep(min(0.5, remaining))
+                else:
+                    time.sleep(0.5)
 
     @retry_on_rpc_failure(initial_back_off=1)
     def flush(
@@ -2325,6 +2334,7 @@ class GrpcHandler:
         for name in collection_names:
             check_pass_param(collection_name=name)
 
+        deadline = time.monotonic() + timeout if timeout is not None else None
         request = Prepare.flush_param(collection_names)
         future = self._stub.Flush.future(request, timeout=timeout, metadata=_api_level_md(context))
         response = future.result()
@@ -2334,8 +2344,9 @@ class GrpcHandler:
             for collection_name in collection_names:
                 segment_ids = future.result().coll_segIDs[collection_name].data
                 flush_ts = future.result().coll_flush_ts[collection_name]
+                remaining = deadline - time.monotonic() if deadline is not None else None
                 self._wait_for_flushed(
-                    segment_ids, collection_name, flush_ts, timeout=timeout, context=context
+                    segment_ids, collection_name, flush_ts, timeout=remaining, context=context
                 )
 
         if kwargs.get("_async", False):
@@ -3502,17 +3513,28 @@ class GrpcHandler:
         **kwargs,
     ):
         flush_ret = False
-        start = time.time()
+        deadline = time.monotonic() + timeout if timeout is not None else None
         while not flush_ret:
-            flush_ret = self.get_flush_all_state(flush_all_ts, timeout, context=context, **kwargs)
-            end = time.time()
-            if timeout is not None and end - start > timeout:
-                raise MilvusException(
-                    message=f"wait for flush all timeout, flush_all_ts: {flush_all_ts}"
-                )
-
+            remaining = None
+            if deadline is not None:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise MilvusException(
+                        message=f"wait for flush all timeout, flush_all_ts: {flush_all_ts}"
+                    )
+            flush_ret = self.get_flush_all_state(
+                flush_all_ts, remaining, context=context, **kwargs
+            )
             if not flush_ret:
-                time.sleep(5)
+                if deadline is not None:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise MilvusException(
+                            message=f"wait for flush all timeout, flush_all_ts: {flush_all_ts}"
+                        )
+                    time.sleep(min(5.0, remaining))
+                else:
+                    time.sleep(5)
 
     @retry_on_rpc_failure()
     def flush_all(
@@ -3521,6 +3543,7 @@ class GrpcHandler:
         context: Optional[CallContext] = None,
         **kwargs,
     ):
+        deadline = time.monotonic() + timeout if timeout is not None else None
         request = Prepare.flush_all_request(kwargs.get("db", ""))
         future = self._stub.FlushAll.future(
             request, timeout=timeout, metadata=_api_level_md(context)
@@ -3529,7 +3552,8 @@ class GrpcHandler:
         check_status(response.status)
 
         def _check():
-            self._wait_for_flush_all(response.flush_all_ts, timeout, context=context, **kwargs)
+            remaining = deadline - time.monotonic() if deadline is not None else None
+            self._wait_for_flush_all(response.flush_all_ts, remaining, context=context, **kwargs)
 
         if kwargs.get("_async", False):
             flush_future = FlushFuture(future)
