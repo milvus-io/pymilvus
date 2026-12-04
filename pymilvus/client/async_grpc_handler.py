@@ -763,6 +763,7 @@ class AsyncGrpcHandler:
         schema: Optional[dict] = None,
         timeout: Optional[float] = None,
         context: Optional[CallContext] = None,
+        grpc_compression: Optional[str] = None,
         **kwargs,
     ):
         request = await self._prepare_row_insert_request(
@@ -771,7 +772,7 @@ class AsyncGrpcHandler:
         resp = await self._async_stub.Insert(
             request=request,
             timeout=timeout,
-            metadata=_api_level_md(context),
+            metadata=_api_level_md(context, grpc_compression),
         )
         check_status(resp.status)
         ts_utils.update_collection_ts(
@@ -1008,11 +1009,11 @@ class AsyncGrpcHandler:
         request: milvus_types.SearchRequest,
         timeout: Optional[float] = None,
         context: Optional[CallContext] = None,
+        grpc_compression: Optional[str] = None,
         **kwargs,
     ):
-        response = await self._async_stub.Search(
-            request, timeout=timeout, metadata=_api_level_md(context)
-        )
+        metadata = _api_level_md(context, grpc_compression)
+        response = await self._async_stub.Search(request, timeout=timeout, metadata=metadata)
         check_status(response.status)
         round_decimal = kwargs.get("round_decimal", -1)
         return SearchResult(
@@ -1054,6 +1055,7 @@ class AsyncGrpcHandler:
         function_chains: Optional[Union[FunctionChain, List[FunctionChain]]] = None,
         highlighter: Optional[Highlighter] = None,
         context: Optional[CallContext] = None,
+        grpc_compression: Optional[str] = None,
         **kwargs,
     ):
         if isinstance(ids, (int, str)):
@@ -1113,7 +1115,12 @@ class AsyncGrpcHandler:
             **kwargs,
         )
         return await self._execute_search(
-            request, timeout, context=context, round_decimal=round_decimal, **kwargs
+            request,
+            timeout,
+            context=context,
+            round_decimal=round_decimal,
+            grpc_compression=grpc_compression,
+            **kwargs,
         )
 
     @retry_on_rpc_failure()
