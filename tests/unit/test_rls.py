@@ -287,7 +287,7 @@ def test_invalid_runtime_options(kwargs):
     "method", [Prepare.create_row_policy_request, Prepare.update_row_policy_request]
 )
 def test_policy_validation(method):
-    for action in ("get", "RowPolicyActionGet", 8, True, [], "bad"):
+    for action in ("get", "RowPolicyActionGet", 999, True, [], "bad"):
         with pytest.raises(ParamError):
             method("", "documents", "owner", "permissive", action)
     for policy_type in (0, True, "unknown", None):
