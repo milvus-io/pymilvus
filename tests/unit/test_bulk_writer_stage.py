@@ -698,9 +698,12 @@ class TestVolumeFileManager:
         tracker = _UploadProgressTracker(total_bytes=10, total_files=1)
         progress = _FileUploadProgress(tracker, "test.txt", 10, idle_timeout_seconds=0.001)
         mock_client = Mock()
+        # The idle check reads time.monotonic(), which ticks every 15.6 ms on Windows before
+        # Python 3.13. Sleep for at least two ticks so the clock always moves past the 1 ms timeout.
+        stall_seconds = max(0.01, 2 * time.get_clock_info("monotonic").resolution)
 
         def fake_fput_object(**kwargs: Any) -> None:
-            time.sleep(0.01)
+            time.sleep(stall_seconds)
             kwargs["progress"].update(1)
 
         mock_client.fput_object.side_effect = fake_fput_object
