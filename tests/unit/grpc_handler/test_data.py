@@ -114,6 +114,53 @@ class TestGrpcHandlerSearchOps:
             )
             assert result is not None
 
+    @pytest.mark.parametrize(
+        "options,use_default,level,guarantee_ts",
+        [
+            pytest.param({}, True, 0, 0, id="no-level-uses-collection-default"),
+            pytest.param(
+                {"consistency_level": "Strong"},
+                False,
+                common_pb2.ConsistencyLevel.Strong,
+                0,
+                id="strong",
+            ),
+            pytest.param(
+                {"consistency_level": "Bounded"},
+                False,
+                common_pb2.ConsistencyLevel.Bounded,
+                0,
+                id="bounded-without-sentinel-ts",
+            ),
+            pytest.param(
+                {"consistency_level": "Strong", "guarantee_timestamp": 4242},
+                False,
+                common_pb2.ConsistencyLevel.Strong,
+                4242,
+                id="strong-keeps-pinned-session-ts",
+            ),
+        ],
+    )
+    def test_search_iterator_request_consistency(
+        self, handler, options, use_default, level, guarantee_ts
+    ):
+        # Search iterators send "iterator" in the kwargs of every page request.
+        handler.search(
+            "coll",
+            "vec",
+            {"metric_type": "L2"},
+            10,
+            data=[[0.1, 0.2, 0.3, 0.4]],
+            _async=True,
+            iterator="True",
+            **options,
+        )
+
+        request = handler._stub.Search.future.call_args.args[0]
+        assert request.use_default_consistency is use_default
+        assert request.consistency_level == level
+        assert request.guarantee_timestamp == guarantee_ts
+
     def test_hybrid_search_sync(self, handler):
         mock_resp = MagicMock()
         mock_resp.status.code = 0
