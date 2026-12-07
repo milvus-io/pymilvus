@@ -7,7 +7,12 @@ from pymilvus.client import utils
 from pymilvus.client.constants import LOGICAL_BITS, LOGICAL_BITS_MASK
 from pymilvus.client.types import DataType
 from pymilvus.client.utils import immutable_message_to_dict, replicate_checkpoint_to_dict
-from pymilvus.exceptions import DescribeCollectionException, MilvusException, ParamError
+from pymilvus.exceptions import (
+    DescribeCollectionException,
+    MilvusException,
+    ParamError,
+    SchemaMismatchRetryableException,
+)
 from pymilvus.grpc_gen import common_pb2
 
 
@@ -523,6 +528,25 @@ class TestImmutableMessageToDict:
 
 
 class TestCheckStatusClassification:
+    @pytest.mark.parametrize(("is_input_error", "retriable"), [(True, False), (False, True)])
+    def test_schema_mismatch_preserves_server_status(self, is_input_error, retriable):
+        status = common_pb2.Status(
+            code=109,
+            reason="collection schema mismatch",
+            error_code=common_pb2.SchemaMismatch,
+            extra_info={"is_input_error": "true"} if is_input_error else {},
+            retriable=retriable,
+        )
+        with pytest.raises(SchemaMismatchRetryableException) as exc_info:
+            utils.check_status(status)
+
+        exc = exc_info.value
+        assert exc.code == status.code
+        assert exc.message == status.reason
+        assert exc.compatible_code == status.error_code
+        assert exc.is_input_error is is_input_error
+        assert exc.retriable is retriable
+
     def test_input_error_surfaced(self):
         status = common_pb2.Status(
             code=1100,

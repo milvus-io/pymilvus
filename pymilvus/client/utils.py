@@ -73,7 +73,7 @@ valid_binary_metric_types = frozenset(
 def check_status(status: common_pb2.Status):
     if status.code != 0 or status.error_code != 0:
         if status.error_code == common_pb2.SchemaMismatch:
-            raise SchemaMismatchRetryableException(status.reason)
+            raise SchemaMismatchRetryableException.from_status(status)
         raise MilvusException.from_status(status)
 
 
