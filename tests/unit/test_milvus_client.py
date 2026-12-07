@@ -2608,3 +2608,27 @@ def test_milvus_client_conditional_result_indexes(condition):
             assert response["succ_index"] == [0, 2]
         else:
             assert "succ_index" not in response
+
+
+_RESOURCE_GROUP_TIMEOUT_CASES = [
+    ("create_resource_group", ("rg1",), "create_resource_group"),
+    ("update_resource_groups", ({},), "update_resource_groups"),
+    ("drop_resource_group", ("rg1",), "drop_resource_group"),
+    ("describe_resource_group", ("rg1",), "describe_resource_group"),
+    ("list_resource_groups", (), "list_resource_groups"),
+    ("transfer_replica", ("rg1", "rg2", "col", 1), "transfer_replica"),
+]
+
+
+class TestMilvusClientResourceGroupTimeout:
+    @pytest.mark.parametrize(
+        "method,args,handler_method",
+        _RESOURCE_GROUP_TIMEOUT_CASES,
+        ids=[c[0] for c in _RESOURCE_GROUP_TIMEOUT_CASES],
+    )
+    def test_timeout_passed_as_keyword(self, mc, method, args, handler_method):
+        # retry_on_rpc_failure only reads timeout from kwargs, so a positional
+        # timeout makes it fall back to 75 retries instead of the deadline.
+        client, handler = mc
+        getattr(client, method)(*args, timeout=5)
+        assert getattr(handler, handler_method).call_args.kwargs["timeout"] == 5
