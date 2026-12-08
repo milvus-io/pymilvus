@@ -6,7 +6,7 @@ import logging
 import time
 import traceback
 import warnings
-from typing import Any, Callable, Optional, Set
+from typing import Any, Callable, Optional, Set, Tuple
 
 import grpc
 
@@ -278,6 +278,48 @@ IGNORE_RETRY_CODES = (
 )
 
 
+def _should_retry_milvus_exception(
+    exc: MilvusException,
+    retry_on_rate_limit: bool,
+    retry_on_retriable: bool,
+) -> bool:
+    """Decide whether a MilvusException is eligible for automatic retry."""
+    is_rate_limit = exc.code == ErrorCode.RATE_LIMIT or exc.compatible_code == common_pb2.RateLimit
+    if is_rate_limit:
+        return retry_on_rate_limit
+    if exc.is_input_error:
+        return False
+    return retry_on_retriable and exc.retriable
+
+
+def _compute_retry_sleep(
+    back_off: float,
+    exc: Optional[MilvusException] = None,
+    remaining: Optional[float] = None,
+) -> Tuple[float, bool]:
+    """Compute sleep duration before the next retry, honoring server retry_after_ms.
+
+    Returns:
+        A tuple ``(sleep_seconds, deadline_exceeded)``. When ``deadline_exceeded``
+        is True, the caller's remaining timeout budget is insufficient to satisfy
+        the server-guided minimum backoff, so the retry loop should fail fast.
+    """
+    sleep_time = back_off
+    retry_after_sec: Optional[float] = None
+    if exc is not None and exc.retry_after_ms is not None:
+        retry_after_sec = exc.retry_after_ms / 1000.0
+        sleep_time = max(back_off, retry_after_sec)
+
+    if remaining is not None:
+        if remaining <= 0:
+            return 0.0, True
+        if retry_after_sec is not None and retry_after_sec >= remaining:
+            return 0.0, True
+        sleep_time = min(sleep_time, remaining)
+
+    return sleep_time, False
+
+
 def retry_on_rpc_failure(
     *,
     retry_times: int = 75,
@@ -295,6 +337,8 @@ def retry_on_rpc_failure(
                 _timeout = kwargs.get("timeout")
                 _retry_times = kwargs.get("retry_times")
                 _retry_on_rate_limit = kwargs.get("retry_on_rate_limit", True)
+                _retry_on_retriable = kwargs.pop("retry_on_retriable", True)
+                _on_retry = kwargs.pop("on_retry", None)
 
                 retry_timeout = (
                     _timeout
@@ -341,33 +385,82 @@ def retry_on_rpc_failure(
                                 e.code(), f"{to_msg}, {_get_rpc_error_info(e, channel)}"
                             ) from e
 
+                        remaining = (
+                            retry_timeout - (time.time() - start_time)
+                            if retry_timeout is not None
+                            else None
+                        )
+                        sleep_time, exceeded = _compute_retry_sleep(back_off, None, remaining)
+                        if exceeded:
+                            raise MilvusException(
+                                e.code(), f"{to_msg}, {_get_rpc_error_info(e, channel)}"
+                            ) from e
+
                         if counter > 3:
                             LOGGER.info(
-                                f"[{func.__name__}] retry:{counter}, cost: {back_off:.2f}s, "
+                                f"[{func.__name__}] retry:{counter}, cost: {sleep_time:.2f}s, "
                                 f"reason: <{_get_rpc_error_info(e, channel)}>"
                             )
 
-                        await asyncio.sleep(back_off)
+                        if _on_retry is not None:
+                            cb_res = _on_retry(counter, e, sleep_time)
+                            if inspect.isawaitable(cb_res):
+                                await cb_res
+
+                        await asyncio.sleep(sleep_time)
                         back_off = min(back_off * back_off_multiplier, max_back_off)
                     except MilvusException as e:
-                        if is_timeout(start_time):
-                            LOGGER.warning(WARNING_COLOR.format(to_msg))
-                            raise MilvusException(
-                                code=e.code, message=f"{to_msg}, message={e.message}"
-                            ) from e
-                        # Retry on rate-limit, or on errors handled by
-                        # connection manager (e.g. REPLICATE_VIOLATION)
-                        should_retry = _retry_on_rate_limit and (
-                            e.code == ErrorCode.RATE_LIMIT
-                            or e.compatible_code == common_pb2.RateLimit
+                        # Retry on rate-limit, server-guided retriable errors, or errors
+                        # handled by connection manager (e.g. REPLICATE_VIOLATION)
+                        should_retry = _should_retry_milvus_exception(
+                            e, _retry_on_rate_limit, _retry_on_retriable
                         )
                         if not should_retry and args and hasattr(args[0], "_on_rpc_error"):
                             should_retry = await args[0]._on_rpc_error(e)
-                        if should_retry:
-                            await asyncio.sleep(back_off)
-                            back_off = min(back_off * back_off_multiplier, max_back_off)
-                        else:
+                        if not should_retry:
                             raise e from e
+
+                        if is_timeout(start_time):
+                            LOGGER.warning(WARNING_COLOR.format(to_msg))
+                            raise MilvusException(
+                                code=e.code,
+                                message=f"{to_msg}, message={e.message}",
+                                compatible_code=e.compatible_code,
+                                is_input_error=e.is_input_error,
+                                retriable=e.retriable,
+                                extra_info=e.extra_info,
+                            ) from e
+
+                        remaining = (
+                            retry_timeout - (time.time() - start_time)
+                            if retry_timeout is not None
+                            else None
+                        )
+                        sleep_time, exceeded = _compute_retry_sleep(back_off, e, remaining)
+                        if exceeded:
+                            LOGGER.warning(WARNING_COLOR.format(to_msg))
+                            raise MilvusException(
+                                code=e.code,
+                                message=f"{to_msg}, message={e.message}",
+                                compatible_code=e.compatible_code,
+                                is_input_error=e.is_input_error,
+                                retriable=e.retriable,
+                                extra_info=e.extra_info,
+                            ) from e
+
+                        if e.retry_reason or counter > 3:
+                            LOGGER.info(
+                                f"[{func.__name__}] retry:{counter}, cost: {sleep_time:.2f}s, "
+                                f"reason: <{e.retry_reason or e.message}>"
+                            )
+
+                        if _on_retry is not None:
+                            cb_res = _on_retry(counter, e, sleep_time)
+                            if inspect.isawaitable(cb_res):
+                                await cb_res
+
+                        await asyncio.sleep(sleep_time)
+                        back_off = min(back_off * back_off_multiplier, max_back_off)
                     except asyncio.TimeoutError as e:
                         raise MilvusException(message=to_msg) from e
                     except Exception as e:
@@ -386,6 +479,8 @@ def retry_on_rpc_failure(
             _timeout = kwargs.get("timeout")
             _retry_times = kwargs.get("retry_times")
             _retry_on_rate_limit = kwargs.get("retry_on_rate_limit", True)
+            _retry_on_retriable = kwargs.pop("retry_on_retriable", True)
+            _on_retry = kwargs.pop("on_retry", None)
 
             retry_timeout = (
                 _timeout if _timeout is not None and isinstance(_timeout, (int, float)) else None
@@ -428,32 +523,78 @@ def retry_on_rpc_failure(
                             e.code(), f"{to_msg}, {_get_rpc_error_info(e, channel)}"
                         ) from e
 
+                    remaining = (
+                        retry_timeout - (time.time() - start_time)
+                        if retry_timeout is not None
+                        else None
+                    )
+                    sleep_time, exceeded = _compute_retry_sleep(back_off, None, remaining)
+                    if exceeded:
+                        raise MilvusException(
+                            e.code(), f"{to_msg}, {_get_rpc_error_info(e, channel)}"
+                        ) from e
+
                     if counter > 3:
                         LOGGER.info(
-                            f"[{func.__name__}] retry:{counter}, cost: {back_off:.2f}s, "
+                            f"[{func.__name__}] retry:{counter}, cost: {sleep_time:.2f}s, "
                             f"reason: <{_get_rpc_error_info(e, channel)}>"
                         )
 
-                    time.sleep(back_off)
+                    if _on_retry is not None:
+                        _on_retry(counter, e, sleep_time)
+
+                    time.sleep(sleep_time)
                     back_off = min(back_off * back_off_multiplier, max_back_off)
                 except MilvusException as e:
-                    if timeout(start_time):
-                        LOGGER.warning(WARNING_COLOR.format(to_msg))
-                        raise MilvusException(
-                            code=e.code, message=f"{to_msg}, message={e.message}"
-                        ) from e
-                    # Retry on rate-limit, or on errors handled by
-                    # connection manager (e.g. REPLICATE_VIOLATION)
-                    should_retry = _retry_on_rate_limit and (
-                        e.code == ErrorCode.RATE_LIMIT or e.compatible_code == common_pb2.RateLimit
+                    # Retry on rate-limit, server-guided retriable errors, or errors
+                    # handled by connection manager (e.g. REPLICATE_VIOLATION)
+                    should_retry = _should_retry_milvus_exception(
+                        e, _retry_on_rate_limit, _retry_on_retriable
                     )
                     if not should_retry and args and hasattr(args[0], "_on_rpc_error"):
                         should_retry = args[0]._on_rpc_error(e)
-                    if should_retry:
-                        time.sleep(back_off)
-                        back_off = min(back_off * back_off_multiplier, max_back_off)
-                    else:
+                    if not should_retry:
                         raise e from e
+
+                    if timeout(start_time):
+                        LOGGER.warning(WARNING_COLOR.format(to_msg))
+                        raise MilvusException(
+                            code=e.code,
+                            message=f"{to_msg}, message={e.message}",
+                            compatible_code=e.compatible_code,
+                            is_input_error=e.is_input_error,
+                            retriable=e.retriable,
+                            extra_info=e.extra_info,
+                        ) from e
+
+                    remaining = (
+                        retry_timeout - (time.time() - start_time)
+                        if retry_timeout is not None
+                        else None
+                    )
+                    sleep_time, exceeded = _compute_retry_sleep(back_off, e, remaining)
+                    if exceeded:
+                        LOGGER.warning(WARNING_COLOR.format(to_msg))
+                        raise MilvusException(
+                            code=e.code,
+                            message=f"{to_msg}, message={e.message}",
+                            compatible_code=e.compatible_code,
+                            is_input_error=e.is_input_error,
+                            retriable=e.retriable,
+                            extra_info=e.extra_info,
+                        ) from e
+
+                    if e.retry_reason or counter > 3:
+                        LOGGER.info(
+                            f"[{func.__name__}] retry:{counter}, cost: {sleep_time:.2f}s, "
+                            f"reason: <{e.retry_reason or e.message}>"
+                        )
+
+                    if _on_retry is not None:
+                        _on_retry(counter, e, sleep_time)
+
+                    time.sleep(sleep_time)
+                    back_off = min(back_off * back_off_multiplier, max_back_off)
                 except Exception as e:
                     raise e from e
                 finally:
