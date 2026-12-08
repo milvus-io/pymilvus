@@ -181,6 +181,9 @@ class Prepare:
             )
             raise ParamError(message=msg)
 
+        if fields.enable_namespace:
+            cls._warn_deprecated_namespace("enable_namespace")
+
         schema = schema_types.CollectionSchema(
             name=collection_name,
             autoID=fields.auto_id,
@@ -451,6 +454,8 @@ class Prepare:
         enable_namespace = kwargs.get("enable_namespace", False)
         if "enable_namespace" in fields:
             enable_namespace = fields["enable_namespace"]
+        if enable_namespace:
+            cls._warn_deprecated_namespace("enable_namespace")
 
         schema = schema_types.CollectionSchema(
             name=collection_name,
@@ -745,6 +750,15 @@ class Prepare:
             "Prepare.empty() is deprecated and will be removed in a future version.",
             DeprecationWarning,
             stacklevel=2,
+        )
+
+    @staticmethod
+    def _warn_deprecated_namespace(param_name: str = "namespace", stacklevel: int = 3) -> None:
+        warnings.warn(
+            f"`{param_name}` is deprecated because the collection namespace feature "
+            "has been removed from Milvus and is no longer supported.",
+            DeprecationWarning,
+            stacklevel=stacklevel,
         )
 
     @classmethod
@@ -1399,6 +1413,9 @@ class Prepare:
     ):
         if not fields_info:
             raise ParamError(message="Missing collection meta to validate entities")
+
+        if namespace is not None:
+            cls._warn_deprecated_namespace("namespace")
 
         # insert_request.hash_keys won't be filled in client.
         p_name = partition_name if isinstance(partition_name, str) else ""
@@ -2142,6 +2159,10 @@ class Prepare:
         ]
 
         expr_params = kwargs.get("expr_params")
+        namespace = kwargs.get("namespace")
+        if namespace is not None:
+            cls._warn_deprecated_namespace("namespace")
+
         request_kwargs = {
             "collection_name": collection_name,
             "partition_names": partition_names,
@@ -2154,7 +2175,7 @@ class Prepare:
             "expr_template_values": cls.prepare_expression_template(
                 {} if expr_params is None else expr_params
             ),
-            "namespace": kwargs.get("namespace"),
+            "namespace": namespace,
         }
 
         is_embedding_list = kwargs.get(IS_EMBEDDING_LIST, False)
@@ -2267,6 +2288,10 @@ class Prepare:
         rerank_param["round_decimal"] = round_decimal
         rerank_param["offset"] = kwargs.get("offset", 0)
 
+        namespace = kwargs.get("namespace")
+        if namespace is not None:
+            cls._warn_deprecated_namespace("namespace")
+
         request = milvus_types.HybridSearchRequest(
             collection_name=collection_name,
             partition_names=partition_names,
@@ -2275,7 +2300,7 @@ class Prepare:
             guarantee_timestamp=kwargs.get("guarantee_timestamp", 0),
             use_default_consistency=use_default_consistency,
             consistency_level=kwargs.get("consistency_level", 0),
-            namespace=kwargs.get("namespace"),
+            namespace=namespace,
             **cls._rls_context(kwargs),
         )
 
@@ -2649,6 +2674,10 @@ class Prepare:
                 raise ParamError(message="query function chains require QUERY_SCAN stage")
             if not chain.ops:
                 raise ParamError(message="query function chain must contain at least one op")
+        namespace = kwargs.get("namespace")
+        if namespace is not None:
+            cls._warn_deprecated_namespace("namespace")
+
         req = milvus_types.QueryRequest(
             db_name="",
             collection_name=collection_name,
@@ -2660,7 +2689,7 @@ class Prepare:
             consistency_level=kwargs.get("consistency_level", 0),
             expr_template_values=cls.prepare_expression_template(kwargs.get("expr_params", {})),
             function_chains=[chain.to_proto() for chain in chains],
-            namespace=kwargs.get("namespace"),
+            namespace=namespace,
             **cls._rls_context(kwargs),
         )
         collection_id = kwargs.get(COLLECTION_ID)

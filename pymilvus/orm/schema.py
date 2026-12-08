@@ -11,6 +11,7 @@
 # the License.
 
 import copy
+import warnings
 from typing import Any, Dict, List, Optional, Union
 
 import orjson
@@ -105,6 +106,13 @@ class CollectionSchema:
         # if "enable_dynamic_field" is not in kwargs, we keep None here
         self._enable_dynamic_field = self._kwargs.get("enable_dynamic_field", None)
         self._enable_namespace = self._kwargs.get("enable_namespace", None)
+        if self._enable_namespace:
+            warnings.warn(
+                "`enable_namespace` is deprecated because the collection namespace feature "
+                "has been removed from Milvus and is no longer supported.",
+                DeprecationWarning,
+                stacklevel=2,
+            )
         self._external_source = self._kwargs.get("external_source", "")
         self._external_spec = self._kwargs.get("external_spec", "")
         self._primary_field = None
@@ -474,6 +482,13 @@ class CollectionSchema:
     @enable_namespace.setter
     def enable_namespace(self, value: bool):
         self._enable_namespace = bool(value)
+        if self._enable_namespace:
+            warnings.warn(
+                "`enable_namespace` is deprecated because the collection namespace feature "
+                "has been removed from Milvus and is no longer supported.",
+                DeprecationWarning,
+                stacklevel=2,
+            )
 
     @property
     def external_source(self) -> str:

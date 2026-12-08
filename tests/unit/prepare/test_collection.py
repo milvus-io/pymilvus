@@ -1,13 +1,16 @@
 """Tests for collection-related Prepare methods."""
 
 import inspect
+import warnings
 
 import pytest
-from pymilvus import CollectionSchema, DataType, FieldSchema, Function, FunctionType
+from pymilvus import CollectionSchema, DataType, FieldSchema, Function, FunctionType, RRFRanker
 from pymilvus.client.prepare import Prepare
 from pymilvus.exceptions import ParamError
 from pymilvus.grpc_gen import schema_pb2
 from pymilvus.orm.schema import StructFieldSchema
+
+from .conftest import make_fields_info
 
 
 class TestCreateCollectionRequest:
@@ -162,16 +165,18 @@ class TestGetSchemaFromCollectionSchema:
         assert result.functions[0].name == "text_embedding"
 
     def test_schema_enable_namespace(self):
-        """Test schema with enable_namespace."""
-        schema = CollectionSchema(
-            [
-                FieldSchema("pk", DataType.INT64, is_primary=True),
-                FieldSchema("vector", DataType.FLOAT_VECTOR, dim=4),
-            ],
-            enable_namespace=True,
-        )
+        """Test schema with enable_namespace emits DeprecationWarning and preserves passthrough."""
+        with pytest.warns(DeprecationWarning, match="enable_namespace"):
+            schema = CollectionSchema(
+                [
+                    FieldSchema("pk", DataType.INT64, is_primary=True),
+                    FieldSchema("vector", DataType.FLOAT_VECTOR, dim=4),
+                ],
+                enable_namespace=True,
+            )
 
-        result = Prepare.get_schema_from_collection_schema("test", schema)
+        with pytest.warns(DeprecationWarning, match="enable_namespace"):
+            result = Prepare.get_schema_from_collection_schema("test", schema)
         assert result.enable_namespace is True
 
 
@@ -334,16 +339,17 @@ class TestGetSchema:
         assert schema.enable_dynamic_field is True
 
     def test_enable_namespace_from_dict(self):
-        """Test enable_namespace from fields dict."""
-        schema = Prepare.get_schema(
-            "test",
-            {
-                "fields": [
-                    {"name": "pk", "type": DataType.INT64, "is_primary": True},
-                ],
-                "enable_namespace": True,
-            },
-        )
+        """Test enable_namespace from fields dict emits DeprecationWarning and preserves passthrough."""
+        with pytest.warns(DeprecationWarning, match="enable_namespace"):
+            schema = Prepare.get_schema(
+                "test",
+                {
+                    "fields": [
+                        {"name": "pk", "type": DataType.INT64, "is_primary": True},
+                    ],
+                    "enable_namespace": True,
+                },
+            )
         assert schema.enable_namespace is True
 
 
@@ -555,3 +561,86 @@ class TestAlterCollectionSchemaRequest:
     def test_error_on_multiple_drop_identifiers(self, kwargs):
         with pytest.raises(ParamError, match="exactly one valid Drop identifier"):
             Prepare.alter_collection_schema_request(collection_name="coll", **kwargs)
+
+
+class TestNamespaceDeprecation:
+    """Tests for DeprecationWarning and passthrough preservation on namespace parameters."""
+
+    def test_schema_setter_warns_only_when_enabled(self):
+        schema = CollectionSchema(
+            [
+                FieldSchema("pk", DataType.INT64, is_primary=True),
+                FieldSchema("vector", DataType.FLOAT_VECTOR, dim=4),
+            ]
+        )
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            schema.enable_namespace = False
+        assert not [w for w in caught if issubclass(w.category, DeprecationWarning)]
+
+        with pytest.warns(DeprecationWarning, match="enable_namespace"):
+            schema.enable_namespace = True
+        assert schema.enable_namespace is True
+
+    def test_row_insert_namespace_warns_and_forwards(self):
+        schema = CollectionSchema(
+            [
+                FieldSchema("pk", DataType.INT64, is_primary=True),
+                FieldSchema("vector", DataType.FLOAT_VECTOR, dim=4),
+            ]
+        )
+        rows = [{"pk": 1, "vector": [1.0, 2.0, 3.0, 4.0]}]
+        fields_info = make_fields_info(schema)
+
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            req_without_ns = Prepare.row_insert_param("test", rows, "", fields_info=fields_info)
+        assert not [w for w in caught if issubclass(w.category, DeprecationWarning)]
+        assert not req_without_ns.HasField("namespace")
+
+        with pytest.warns(DeprecationWarning, match="namespace"):
+            req_with_ns = Prepare.row_insert_param(
+                "test", rows, "", fields_info=fields_info, namespace="tenant_a"
+            )
+        assert req_with_ns.namespace == "tenant_a"
+
+    def test_search_hybrid_query_namespace_warns_and_forwards(self):
+        search_params = {"metric_type": "L2", "params": {"nprobe": 10}}
+
+        with pytest.warns(DeprecationWarning, match="namespace"):
+            search_req = Prepare.search_requests_with_expr(
+                collection_name="test",
+                data=[[1.0, 2.0]],
+                anns_field="vector",
+                param=search_params,
+                limit=10,
+                namespace="tenant_a",
+            )
+        assert search_req.namespace == "tenant_a"
+
+        sub_req = Prepare.search_requests_with_expr(
+            collection_name="test",
+            data=[[1.0, 2.0]],
+            anns_field="vector",
+            param=search_params,
+            limit=10,
+        )
+        with pytest.warns(DeprecationWarning, match="namespace"):
+            hybrid_req = Prepare.hybrid_search_request_with_ranker(
+                collection_name="test",
+                reqs=[sub_req],
+                rerank=RRFRanker(),
+                limit=10,
+                namespace="tenant_a",
+            )
+        assert hybrid_req.namespace == "tenant_a"
+
+        with pytest.warns(DeprecationWarning, match="namespace"):
+            query_req = Prepare.query_request(
+                collection_name="test",
+                expr="pk > 0",
+                output_fields=["pk"],
+                partition_names=[],
+                namespace="tenant_a",
+            )
+        assert query_req.namespace == "tenant_a"
