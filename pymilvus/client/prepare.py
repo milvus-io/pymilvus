@@ -8,6 +8,7 @@ from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Union
 import numpy as np
 import orjson
 
+from pymilvus.decorators import warn_deprecated_namespace
 from pymilvus.exceptions import DataNotMatchException, ExceptionsMessage, ParamError
 from pymilvus.function_chain import FunctionChain, FunctionChainStage
 from pymilvus.grpc_gen import common_pb2 as common_types
@@ -182,7 +183,7 @@ class Prepare:
             raise ParamError(message=msg)
 
         if fields.enable_namespace:
-            cls._warn_deprecated_namespace("enable_namespace")
+            warn_deprecated_namespace("enable_namespace")
 
         schema = schema_types.CollectionSchema(
             name=collection_name,
@@ -455,7 +456,7 @@ class Prepare:
         if "enable_namespace" in fields:
             enable_namespace = fields["enable_namespace"]
         if enable_namespace:
-            cls._warn_deprecated_namespace("enable_namespace")
+            warn_deprecated_namespace("enable_namespace")
 
         schema = schema_types.CollectionSchema(
             name=collection_name,
@@ -750,15 +751,6 @@ class Prepare:
             "Prepare.empty() is deprecated and will be removed in a future version.",
             DeprecationWarning,
             stacklevel=2,
-        )
-
-    @staticmethod
-    def _warn_deprecated_namespace(param_name: str = "namespace", stacklevel: int = 3) -> None:
-        warnings.warn(
-            f"`{param_name}` is deprecated because the collection namespace feature "
-            "has been removed from Milvus and is no longer supported.",
-            DeprecationWarning,
-            stacklevel=stacklevel,
         )
 
     @classmethod
@@ -1415,7 +1407,7 @@ class Prepare:
             raise ParamError(message="Missing collection meta to validate entities")
 
         if namespace is not None:
-            cls._warn_deprecated_namespace("namespace")
+            warn_deprecated_namespace("namespace")
 
         # insert_request.hash_keys won't be filled in client.
         p_name = partition_name if isinstance(partition_name, str) else ""
@@ -2161,7 +2153,7 @@ class Prepare:
         expr_params = kwargs.get("expr_params")
         namespace = kwargs.get("namespace")
         if namespace is not None:
-            cls._warn_deprecated_namespace("namespace")
+            warn_deprecated_namespace("namespace")
 
         request_kwargs = {
             "collection_name": collection_name,
@@ -2290,7 +2282,7 @@ class Prepare:
 
         namespace = kwargs.get("namespace")
         if namespace is not None:
-            cls._warn_deprecated_namespace("namespace")
+            warn_deprecated_namespace("namespace")
 
         request = milvus_types.HybridSearchRequest(
             collection_name=collection_name,
@@ -2676,7 +2668,7 @@ class Prepare:
                 raise ParamError(message="query function chain must contain at least one op")
         namespace = kwargs.get("namespace")
         if namespace is not None:
-            cls._warn_deprecated_namespace("namespace")
+            warn_deprecated_namespace("namespace")
 
         req = milvus_types.QueryRequest(
             db_name="",

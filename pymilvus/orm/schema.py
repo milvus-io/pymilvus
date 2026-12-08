@@ -11,7 +11,6 @@
 # the License.
 
 import copy
-import warnings
 from typing import Any, Dict, List, Optional, Union
 
 import orjson
@@ -20,6 +19,7 @@ from pandas.api.types import is_list_like, is_scalar
 
 from pymilvus.client.types import FunctionType, HighlightType
 from pymilvus.client.utils import convert_struct_fields_to_user_format
+from pymilvus.decorators import warn_deprecated_namespace
 from pymilvus.exceptions import (
     AutoIDException,
     CannotInferSchemaException,
@@ -107,12 +107,7 @@ class CollectionSchema:
         self._enable_dynamic_field = self._kwargs.get("enable_dynamic_field", None)
         self._enable_namespace = self._kwargs.get("enable_namespace", None)
         if self._enable_namespace:
-            warnings.warn(
-                "`enable_namespace` is deprecated because the collection namespace feature "
-                "has been removed from Milvus and is no longer supported.",
-                DeprecationWarning,
-                stacklevel=2,
-            )
+            warn_deprecated_namespace("enable_namespace")
         self._external_source = self._kwargs.get("external_source", "")
         self._external_spec = self._kwargs.get("external_spec", "")
         self._primary_field = None
@@ -358,16 +353,17 @@ class CollectionSchema:
             functions = []
         enable_dynamic_field = raw.get("enable_dynamic_field", False)
         enable_namespace = raw.get("enable_namespace", False)
-        return CollectionSchema(
+        schema = CollectionSchema(
             fields,
             struct_fields=struct_fields,
             description=raw.get("description", ""),
             functions=functions,
             enable_dynamic_field=enable_dynamic_field,
-            enable_namespace=enable_namespace,
             external_source=raw.get("external_source", ""),
             external_spec=raw.get("external_spec", ""),
         )
+        schema._enable_namespace = bool(enable_namespace)
+        return schema
 
     @staticmethod
     def _is_struct_array_field_dict(field_raw: Any):
@@ -483,12 +479,7 @@ class CollectionSchema:
     def enable_namespace(self, value: bool):
         self._enable_namespace = bool(value)
         if self._enable_namespace:
-            warnings.warn(
-                "`enable_namespace` is deprecated because the collection namespace feature "
-                "has been removed from Milvus and is no longer supported.",
-                DeprecationWarning,
-                stacklevel=2,
-            )
+            warn_deprecated_namespace("enable_namespace")
 
     @property
     def external_source(self) -> str:
