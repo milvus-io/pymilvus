@@ -1,5 +1,7 @@
 """Tests for search and query Prepare methods."""
 
+import struct
+
 import numpy as np
 import orjson
 import pytest
@@ -37,6 +39,101 @@ class TestSearchRequestsWithExpr:
         )
         assert req.collection_name == "test"
         assert req.nq == 1
+
+    @pytest.mark.parametrize(
+        "data,expected_type,expected_values",
+        [
+            pytest.param(
+                [np.array([1.0, -2.0, 0.5], dtype=">f2")],
+                PlaceholderType.FLOAT16_VECTOR,
+                [struct.pack("3e", 1.0, -2.0, 0.5)],
+                id="big-endian-float16",
+            ),
+            pytest.param(
+                [
+                    np.array([1.0, -2.0, 0.5], dtype="<f2"),
+                    np.array([1.0, -2.0, 0.5], dtype=">f2"),
+                ],
+                PlaceholderType.FLOAT16_VECTOR,
+                [struct.pack("3e", 1.0, -2.0, 0.5)] * 2,
+                id="mixed-float16-byte-orders",
+            ),
+            pytest.param(
+                [np.array([1.0, -2.0, 0.5], dtype=">f4")],
+                PlaceholderType.FloatVector,
+                [struct.pack("3f", 1.0, -2.0, 0.5)],
+                id="big-endian-float32",
+            ),
+            pytest.param(
+                [np.array([1.0, -2.0, 0.5], dtype=">f8")],
+                PlaceholderType.FloatVector,
+                [struct.pack("3f", 1.0, -2.0, 0.5)],
+                id="big-endian-float64",
+            ),
+            pytest.param(
+                [np.array([1.0, -2.0, 0.5], dtype="<f2")],
+                PlaceholderType.FLOAT16_VECTOR,
+                [struct.pack("3e", 1.0, -2.0, 0.5)],
+                id="little-endian-float16",
+            ),
+            pytest.param(
+                [np.array([1.0, -2.0, 0.5], dtype="<f4")],
+                PlaceholderType.FloatVector,
+                [struct.pack("3f", 1.0, -2.0, 0.5)],
+                id="little-endian-float32",
+            ),
+            pytest.param(
+                [np.array([1.0, -2.0, 0.5], dtype="<f8")],
+                PlaceholderType.FloatVector,
+                [struct.pack("3f", 1.0, -2.0, 0.5)],
+                id="little-endian-float64",
+            ),
+            pytest.param(
+                [np.array([1, 254, 128], dtype="uint8")],
+                PlaceholderType.BinaryVector,
+                [b"\x01\xfe\x80"],
+                id="single-byte-vector",
+            ),
+            pytest.param(
+                [b"\x01\xfe\x80"],
+                PlaceholderType.BinaryVector,
+                [b"\x01\xfe\x80"],
+                id="raw-bytes",
+            ),
+        ],
+    )
+    def test_search_query_byte_order(self, data, expected_type, expected_values):
+        original = [array.copy() if isinstance(array, np.ndarray) else array for array in data]
+        req = Prepare.search_requests_with_expr(
+            collection_name="test", data=data, anns_field="vector", param={}, limit=1
+        )
+        group = common_types.PlaceholderGroup.FromString(req.placeholder_group)
+        placeholder = group.placeholders[0]
+
+        assert req.nq == len(data)
+        assert placeholder.type == expected_type
+        assert list(placeholder.values) == expected_values
+        for array, before in zip(data, original):
+            if isinstance(array, np.ndarray):
+                assert array.dtype == before.dtype
+                np.testing.assert_array_equal(array, before)
+
+    def test_search_bfloat16_array_payload(self):
+        ml_dtypes = pytest.importorskip("ml_dtypes")
+        vector = np.array([1.0, -2.0, 0.5], dtype=ml_dtypes.bfloat16)
+        original = vector.copy()
+        req = Prepare.search_requests_with_expr(
+            collection_name="test", data=[vector], anns_field="vector", param={}, limit=1
+        )
+        group = common_types.PlaceholderGroup.FromString(req.placeholder_group)
+        placeholder = group.placeholders[0]
+
+        assert req.nq == 1
+        assert placeholder.type == 103
+        assert list(placeholder.values) == [struct.pack("3H", 0x3F80, 0xC000, 0x3F00)]
+        assert vector.dtype == original.dtype
+        assert vector.tobytes() == original.tobytes()
+        np.testing.assert_array_equal(vector, original)
 
     def test_search_with_ids(self, basic_search_params):
         """Test search with IDs instead of vectors."""
