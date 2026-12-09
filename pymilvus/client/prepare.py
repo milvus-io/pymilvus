@@ -1779,12 +1779,15 @@ class Prepare:
             pl_values = entity_helper.sparse_rows_to_proto(data).contents
 
         elif isinstance(data[0], np.ndarray):
-            vector_type = require_vector_type_for_numpy_dtype(data[0].dtype)
+            vector_type = require_vector_type_for_numpy_dtype(data[0].dtype.name)
             pl_type = require_placeholder_type(vector_type, is_embedding_list)
             if not is_byte_vector_type(vector_type):
                 pl_values = (blob.vector_float_to_bytes(entity) for entity in data)
             else:
-                pl_values = (array.tobytes() for array in data)
+                pl_values = (
+                    array.astype(array.dtype.newbyteorder("="), copy=False).tobytes()
+                    for array in data
+                )
 
         elif isinstance(data[0], bytes):
             pl_type = require_placeholder_type(
