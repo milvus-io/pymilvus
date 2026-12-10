@@ -588,12 +588,14 @@ class IDs(_message.Message):
     def __init__(self, int_id: _Optional[_Union[LongArray, _Mapping]] = ..., str_id: _Optional[_Union[StringArray, _Mapping]] = ...) -> None: ...
 
 class SearchIteratorV2Results(_message.Message):
-    __slots__ = ("token", "last_bound")
+    __slots__ = ("token", "last_bound", "cursor")
     TOKEN_FIELD_NUMBER: _ClassVar[int]
     LAST_BOUND_FIELD_NUMBER: _ClassVar[int]
+    CURSOR_FIELD_NUMBER: _ClassVar[int]
     token: str
     last_bound: float
-    def __init__(self, token: _Optional[str] = ..., last_bound: _Optional[float] = ...) -> None: ...
+    cursor: str
+    def __init__(self, token: _Optional[str] = ..., last_bound: _Optional[float] = ..., cursor: _Optional[str] = ...) -> None: ...
 
 class SearchResultData(_message.Message):
     __slots__ = ("num_queries", "top_k", "fields_data", "scores", "ids", "topks", "output_fields", "group_by_field_value", "all_search_count", "distances", "search_iterator_v2_results", "recalls", "primary_field_name", "highlight_results", "element_indices", "group_by_field_values", "agg_buckets", "agg_topks")
