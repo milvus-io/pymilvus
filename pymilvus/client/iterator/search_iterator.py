@@ -45,7 +45,12 @@ from pymilvus.exceptions import (
     ServerVersionIncompatibleException,
 )
 
-from .query_iterator import NO_CACHE_ID, fall_back_to_latest_session_ts, iterator_cache
+from .query_iterator import (
+    NO_CACHE_ID,
+    fall_back_to_latest_session_ts,
+    iterator_cache,
+    reject_iterator_explain,
+)
 
 if TYPE_CHECKING:
     from pymilvus.client.call_context import CallContext
@@ -175,6 +180,9 @@ class SearchIterator:
         self._handler = handler
         self._context = context
         self._rpc_options = dict(rpc_options or {})
+        reject_iterator_explain(
+            self._rpc_options, search_params=param, iterator_name="search_iterator"
+        )
         self._rpc_options[ITERATOR_FIELD] = "True"
         self._search_options = self._rpc_options.copy()
         self._iterator_params = {
@@ -513,7 +521,7 @@ class SearchIteratorV2:
         rpc_options: Mapping[str, Any] | None = None,
     ):
         self._rpc_options = dict(rpc_options or {})
-        self._check_params(batch_size, data, self._rpc_options)
+        self._check_params(batch_size, data, self._rpc_options, search_params=search_params)
 
         # for compatibility, support limit, deprecate in future
         if limit != UNLIMITED:
@@ -656,9 +664,13 @@ class SearchIteratorV2:
         batch_size: int,
         data: list | utils.SparseMatrixInputType,
         rpc_options: Mapping[str, Any],
+        search_params: Mapping[str, Any] | None = None,
     ):
         # metric_type can be empty, deduced at server side
         # anns_field can be empty, deduced at server side
+        reject_iterator_explain(
+            rpc_options, search_params=search_params, iterator_name="search_iterator_v2"
+        )
 
         # check batch size
         if batch_size < 0:

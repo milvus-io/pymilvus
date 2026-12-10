@@ -12,7 +12,14 @@ from pymilvus.exceptions import MilvusException, ParamError, SchemaMismatchRetry
 from pymilvus.grpc_gen import common_pb2
 from pymilvus.settings import Config
 
-from .constants import LOGICAL_BITS, LOGICAL_BITS_MASK
+from .constants import (
+    EXPLAIN,
+    EXPLAIN_FORMAT,
+    INDEX_HINT_STRICT,
+    INDEX_HINTS,
+    LOGICAL_BITS,
+    LOGICAL_BITS_MASK,
+)
 from .types import DataType
 
 MILVUS = "milvus"
@@ -285,6 +292,9 @@ def traverse_upsert_info(fields_info: Any):
     return location, primary_key_loc
 
 
+_TOP_LEVEL_SEARCH_PARAM_KEYS = frozenset({INDEX_HINTS, INDEX_HINT_STRICT, EXPLAIN, EXPLAIN_FORMAT})
+
+
 def get_params(search_params: Dict):
     # after 2.5.2, all parameters of search_params can be written into one layer
     # no more parameters will be written searchParams.params
@@ -292,6 +302,8 @@ def get_params(search_params: Dict):
     # try to write all the parameters under searchParams into searchParams.Params
     params = dict(search_params.get("params", {}))
     for key, value in search_params.items():
+        if key in _TOP_LEVEL_SEARCH_PARAM_KEYS:
+            continue
         if key in params:
             if params[key] != value:
                 raise ParamError(

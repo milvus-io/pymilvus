@@ -10,6 +10,8 @@ from typing import TYPE_CHECKING, Any, Callable, Mapping, Protocol
 from pymilvus.client.constants import (
     BATCH_SIZE,
     COLLECTION_ID,
+    EXPLAIN,
+    EXPLAIN_FORMAT,
     FIELDS,
     GUARANTEE_TIMESTAMP,
     INT64_MAX,
@@ -20,6 +22,7 @@ from pymilvus.client.constants import (
     MAX_BATCH_SIZE,
     MILVUS_LIMIT,
     OFFSET,
+    PARAMS,
     QUERY_ITER_LAST_ELEMENT_OFFSET,
     QUERY_ITER_LAST_PK,
     REDUCE_STOP_FOR_BEST,
@@ -82,6 +85,25 @@ def io_operation(io_func: Callable[[Any], None], message: str):
         raise MilvusException(message=message) from ose
 
 
+def reject_iterator_explain(
+    rpc_options: Mapping[str, Any],
+    search_params: Mapping[str, Any] | None = None,
+    iterator_name: str = "iterator",
+) -> None:
+    for key in (EXPLAIN, EXPLAIN_FORMAT):
+        if rpc_options.get(key) is not None:
+            raise ParamError(message=f"{key} is not supported for {iterator_name}")
+    if isinstance(search_params, Mapping):
+        for key in (EXPLAIN, EXPLAIN_FORMAT):
+            if search_params.get(key) is not None:
+                raise ParamError(message=f"{key} is not supported for {iterator_name}")
+        nested = search_params.get(PARAMS)
+        if isinstance(nested, Mapping):
+            for key in (EXPLAIN, EXPLAIN_FORMAT):
+                if nested.get(key) is not None:
+                    raise ParamError(message=f"{key} is not supported for {iterator_name}")
+
+
 class QueryIterator:
     def __init__(
         self,
@@ -100,6 +122,7 @@ class QueryIterator:
         self._handler = handler
         self._context = context
         self._rpc_options = dict(rpc_options or {})
+        reject_iterator_explain(self._rpc_options, iterator_name="query_iterator")
         self._query_options = self._rpc_options.copy()
         self._collection_name = collection_name
         self.__set_up_collection_id()

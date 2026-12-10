@@ -10,7 +10,7 @@ from pymilvus.grpc_gen import milvus_pb2
 
 from .abstract import MutationResult
 from .search_result import SearchResult
-from .types import Status
+from .types import Status, extract_explain_result
 from .utils import check_status
 
 
@@ -192,7 +192,11 @@ class SearchFuture(Future):
         if response is None:
             raise MilvusException(message="Received None response from server during search")
         check_status(response.status)
-        return SearchResult(response.results, status=response.status)
+        return SearchResult(
+            response.results,
+            status=response.status,
+            explain=extract_explain_result(response),
+        )
 
 
 class MutationFuture(Future):

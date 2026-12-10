@@ -84,10 +84,16 @@ class Index:
             self._collection.name, self._field_name, self._index_params, context=context, **kwargs
         )
         indexes = conn.list_indexes(self._collection.name, context=context)
-        for index in indexes:
-            if index.field_name == self._field_name:
-                self._index_name = index.index_name
-                break
+        if self._index_name:
+            for index in indexes:
+                if index.index_name == self._index_name:
+                    self._index_name = index.index_name
+                    break
+        else:
+            for index in indexes:
+                if index.field_name == self._field_name:
+                    self._index_name = index.index_name
+                    break
 
     def _get_connection(self, **kwargs):
         return self._collection._get_connection(**kwargs)

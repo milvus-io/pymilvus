@@ -7,13 +7,22 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence, Type, Union
 from pymilvus.client import type_info
 from pymilvus.client.abstract import AnnSearchRequest, BaseRanker
 from pymilvus.client.connection_manager import AsyncConnectionManager, ConnectionConfig
-from pymilvus.client.constants import CLUSTER_ID, DEFAULT_CONSISTENCY_LEVEL
+from pymilvus.client.constants import (
+    CLUSTER_ID,
+    DEFAULT_CONSISTENCY_LEVEL,
+    EXPLAIN,
+    EXPLAIN_FORMAT,
+    INDEX_HINT_STRICT,
+    INDEX_HINTS,
+)
 from pymilvus.client.search_aggregation import SearchAggregation
 from pymilvus.client.types import (
     _DEFAULT_RETAINED_SEGMENT_STATES,
     CancelRequestsResult,
     CompactionPlans,
     ExceptionsMessage,
+    ExplainFormat,
+    ExplainLevel,
     FunctionType,
     ListRunningRequestsResult,
     LoadState,
@@ -579,6 +588,11 @@ class AsyncMilvusClient(BaseMilvusClient):
         timeout: Optional[float] = None,
         partition_names: Optional[List[str]] = None,
         function_chains: Optional[Union[FunctionChain, List[FunctionChain]]] = None,
+        *,
+        index_hints: Optional[Sequence[str]] = None,
+        index_hint_strict: Optional[bool] = None,
+        explain: Optional[Union[bool, str, ExplainLevel]] = None,
+        explain_format: Optional[Union[str, ExplainFormat]] = None,
         **kwargs,
     ) -> List[List[dict]]:
         """Run hybrid search with optional per-request function chains.
@@ -591,6 +605,14 @@ class AsyncMilvusClient(BaseMilvusClient):
         validate_param("collection_name", collection_name, str)
         conn = await self._get_connection()
         kwargs = self._with_cluster_id(kwargs)
+        if index_hints is not None:
+            kwargs[INDEX_HINTS] = index_hints
+        if index_hint_strict is not None:
+            kwargs[INDEX_HINT_STRICT] = index_hint_strict
+        if explain is not None:
+            kwargs[EXPLAIN] = explain
+        if explain_format is not None:
+            kwargs[EXPLAIN_FORMAT] = explain_format
         return await conn.hybrid_search(
             collection_name,
             reqs,
@@ -620,6 +642,11 @@ class AsyncMilvusClient(BaseMilvusClient):
         highlighter: Optional[Highlighter] = None,
         ids: Optional[Union[List[int], List[str], str, int]] = None,
         search_aggregation: Optional[SearchAggregation] = None,
+        *,
+        index_hints: Optional[Sequence[str]] = None,
+        index_hint_strict: Optional[bool] = None,
+        explain: Optional[Union[bool, str, ExplainLevel]] = None,
+        explain_format: Optional[Union[str, ExplainFormat]] = None,
         **kwargs,
     ) -> List[List[dict]]:
         """Search for a query vector/vectors asynchronously.
@@ -658,6 +685,14 @@ class AsyncMilvusClient(BaseMilvusClient):
         validate_param("collection_name", collection_name, str)
         conn = await self._get_connection()
         kwargs = self._with_cluster_id(kwargs)
+        if index_hints is not None:
+            kwargs[INDEX_HINTS] = index_hints
+        if index_hint_strict is not None:
+            kwargs[INDEX_HINT_STRICT] = index_hint_strict
+        if explain is not None:
+            kwargs[EXPLAIN] = explain
+        if explain_format is not None:
+            kwargs[EXPLAIN_FORMAT] = explain_format
         return await conn.search(
             collection_name=collection_name,
             anns_field=anns_field or "",
@@ -748,6 +783,11 @@ class AsyncMilvusClient(BaseMilvusClient):
         ids: Optional[Union[List, str, int]] = None,
         partition_names: Optional[List[str]] = None,
         function_chains: Optional[Union[FunctionChain, List[FunctionChain]]] = None,
+        *,
+        index_hints: Optional[Sequence[str]] = None,
+        index_hint_strict: Optional[bool] = None,
+        explain: Optional[Union[bool, str, ExplainLevel]] = None,
+        explain_format: Optional[Union[str, ExplainFormat]] = None,
         **kwargs,
     ) -> List[dict]:
         """Query rows, optionally applying one QUERY_SCAN function chain.
@@ -782,6 +822,14 @@ class AsyncMilvusClient(BaseMilvusClient):
             output_fields = ["*"]
 
         kwargs = self._with_cluster_id(kwargs)
+        if index_hints is not None:
+            kwargs[INDEX_HINTS] = index_hints
+        if index_hint_strict is not None:
+            kwargs[INDEX_HINT_STRICT] = index_hint_strict
+        if explain is not None:
+            kwargs[EXPLAIN] = explain
+        if explain_format is not None:
+            kwargs[EXPLAIN_FORMAT] = explain_format
         return await conn.query(
             collection_name,
             expr=filter,
@@ -801,6 +849,11 @@ class AsyncMilvusClient(BaseMilvusClient):
         output_fields: Optional[List[str]] = None,
         timeout: Optional[float] = None,
         partition_names: Optional[List[str]] = None,
+        *,
+        index_hints: Optional[Sequence[str]] = None,
+        index_hint_strict: Optional[bool] = None,
+        explain: Optional[Union[bool, str, ExplainLevel]] = None,
+        explain_format: Optional[Union[str, ExplainFormat]] = None,
         **kwargs,
     ) -> List[dict]:
         if not isinstance(ids, list):
@@ -825,6 +878,14 @@ class AsyncMilvusClient(BaseMilvusClient):
 
         expr = self._pack_pks_expr(schema_dict, ids)
         kwargs = self._with_cluster_id(kwargs)
+        if index_hints is not None:
+            kwargs[INDEX_HINTS] = index_hints
+        if index_hint_strict is not None:
+            kwargs[INDEX_HINT_STRICT] = index_hint_strict
+        if explain is not None:
+            kwargs[EXPLAIN] = explain
+        if explain_format is not None:
+            kwargs[EXPLAIN_FORMAT] = explain_format
         return await conn.query(
             collection_name,
             expr=expr,

@@ -34,9 +34,14 @@ from .constants import (
     COLLECTION_ID,
     DEFAULT_CONSISTENCY_LEVEL,
     DYNAMIC_FIELD_NAME,
+    EXPLAIN,
+    EXPLAIN_FORMAT,
     GROUP_BY_FIELD,
     GROUP_SIZE,
     HINTS,
+    INDEX_HINT_STRICT,
+    INDEX_HINTS,
+    INDEX_VISIBLE,
     IS_EMBEDDING_LIST,
     ITER_SEARCH_BATCH_SIZE_KEY,
     ITER_SEARCH_CURSOR_KEY,
@@ -67,6 +72,8 @@ from .type_info import (
 )
 from .types import (
     DataType,
+    ExplainFormat,
+    ExplainLevel,
     PlaceholderType,
     ResourceGroupConfig,
     SegmentState,
@@ -89,6 +96,71 @@ _STRUCT_FIELD_RE = re.compile(r"^(.+)\[(.+)\]$")
 
 
 class Prepare:
+    @staticmethod
+    def _encode_index_hints(index_hints: Any) -> str:
+        if not isinstance(index_hints, (list, tuple)) or not all(
+            isinstance(name, str) for name in index_hints
+        ):
+            raise ParamError(message="index_hints must be a list of strings")
+        return orjson.dumps(list(index_hints)).decode(Config.EncodeProtocol)
+
+    @staticmethod
+    def _encode_index_hint_strict(strict: Any) -> str:
+        if not isinstance(strict, bool):
+            raise ParamError(
+                message=f"index_hint_strict must be a bool, got {type(strict).__name__}"
+            )
+        return "true" if strict else "false"
+
+    @staticmethod
+    def _encode_explain(explain: Any) -> str:
+        if isinstance(explain, bool):
+            return "true" if explain else "false"
+        if isinstance(explain, ExplainLevel):
+            return explain.value
+        if isinstance(explain, str):
+            return explain
+        raise ParamError(message=f"explain must be a bool or str, got {type(explain).__name__}")
+
+    @staticmethod
+    def _encode_explain_format(explain_format: Any) -> str:
+        if isinstance(explain_format, ExplainFormat):
+            return explain_format.value
+        if isinstance(explain_format, str):
+            return explain_format
+        raise ParamError(
+            message=f"explain_format must be a str, got {type(explain_format).__name__}"
+        )
+
+    @staticmethod
+    def _encode_index_property_value(key: str, value: Any) -> str:
+        if key == INDEX_VISIBLE and isinstance(value, bool):
+            return "true" if value else "false"
+        return utils.dumps(value)
+
+    @classmethod
+    def _extract_hint_and_explain_params(
+        cls,
+        kwargs: Mapping[str, Any],
+        param: Optional[Mapping[str, Any]] = None,
+    ) -> List[common_types.KeyValuePair]:
+        specs = (
+            (INDEX_HINTS, cls._encode_index_hints),
+            (INDEX_HINT_STRICT, cls._encode_index_hint_strict),
+            (EXPLAIN, cls._encode_explain),
+            (EXPLAIN_FORMAT, cls._encode_explain_format),
+        )
+        out: List[common_types.KeyValuePair] = []
+        for key, encoder in specs:
+            kw_val = kwargs.get(key)
+            param_val = param.get(key) if param is not None else None
+            if kw_val is not None and param_val is not None:
+                raise ParamError(message=f"Provide {key} both in kwargs and param, expect just one")
+            val = kw_val if kw_val is not None else param_val
+            if val is not None:
+                out.append(common_types.KeyValuePair(key=key, value=encoder(val)))
+        return out
+
     @staticmethod
     def _rls_context(kwargs: Mapping) -> Dict:
         context = {}
@@ -2143,12 +2215,14 @@ class Prepare:
         if kwargs.get("time_fields") is not None:
             search_params["time_fields"] = kwargs["time_fields"]
 
+        hint_explain_kvs = cls._extract_hint_and_explain_params(kwargs, param=param)
         search_params["params"] = get_params(param)
 
         req_params = [
             common_types.KeyValuePair(key=str(key), value=utils.dumps(value))
             for key, value in search_params.items()
         ]
+        req_params.extend(hint_explain_kvs)
 
         expr_params = kwargs.get("expr_params")
         namespace = kwargs.get("namespace")
@@ -2320,6 +2394,8 @@ class Prepare:
                 common_types.KeyValuePair(key=CLUSTER_ID, value=str(cluster_id))
             )
 
+        request.rank_params.extend(cls._extract_hint_and_explain_params(kwargs))
+
         if isinstance(rerank, Function):
             request.function_score.CopyFrom(Prepare.ranker_to_function_score(rerank))
         return request
@@ -2425,7 +2501,10 @@ class Prepare:
                 if tk == "dim" and (not tv or not isinstance(tv, int)):
                     raise ParamError(message="dim must be of int!")
                 if tv is not None:
-                    kv_pair = common_types.KeyValuePair(key=str(tk), value=utils.dumps(tv))
+                    key = str(tk)
+                    kv_pair = common_types.KeyValuePair(
+                        key=key, value=cls._encode_index_property_value(key, tv)
+                    )
                     index_params.extra_params.append(kv_pair)
 
         return index_params
@@ -2436,7 +2515,10 @@ class Prepare:
     ):
         params = []
         for k, v in properties.items():
-            params.append(common_types.KeyValuePair(key=str(k), value=utils.dumps(v)))
+            key = str(k)
+            params.append(
+                common_types.KeyValuePair(key=key, value=cls._encode_index_property_value(key, v))
+            )
         return milvus_types.AlterIndexRequest(
             collection_name=collection_name, index_name=index_name, extra_params=params
         )
@@ -2451,10 +2533,17 @@ class Prepare:
 
     @classmethod
     def describe_index_request(
-        cls, collection_name: str, index_name: str, timestamp: Optional[int] = None
+        cls,
+        collection_name: str,
+        index_name: str,
+        timestamp: Optional[int] = None,
+        field_name: str = "",
     ):
         return milvus_types.DescribeIndexRequest(
-            collection_name=collection_name, index_name=index_name, timestamp=timestamp
+            collection_name=collection_name,
+            field_name=field_name,
+            index_name=index_name,
+            timestamp=timestamp,
         )
 
     @classmethod
@@ -2772,6 +2861,8 @@ class Prepare:
                     key=QUERY_GROUP_BY_FIELDS, value=query_group_by_fields_str
                 )
             )
+
+        req.query_params.extend(cls._extract_hint_and_explain_params(kwargs))
 
         return req
 
