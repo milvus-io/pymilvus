@@ -991,6 +991,7 @@ class GrpcHandler:
         schema: Optional[dict] = None,
         timeout: Optional[float] = None,
         context: Optional[CallContext] = None,
+        grpc_compression: Optional[str] = None,
         **kwargs,
     ):
         request = self._prepare_row_insert_request(
@@ -999,7 +1000,7 @@ class GrpcHandler:
         resp = self._stub.Insert(
             request=request,
             timeout=timeout,
-            metadata=_api_level_md(context),
+            metadata=_api_level_md(context, grpc_compression),
         )
         check_status(resp.status)
         ts_utils.update_collection_ts(
@@ -1128,6 +1129,7 @@ class GrpcHandler:
         partition_name: Optional[str] = None,
         timeout: Optional[float] = None,
         context: Optional[CallContext] = None,
+        grpc_compression: Optional[str] = None,
         **kwargs,
     ):
         if not check_invalid_binary_vector(entities):
@@ -1137,7 +1139,9 @@ class GrpcHandler:
             request = self._prepare_batch_insert_request(
                 collection_name, entities, partition_name, timeout, context=context, **kwargs
             )
-            rf = self._stub.Insert.future(request, timeout=timeout, metadata=_api_level_md(context))
+            rf = self._stub.Insert.future(
+                request, timeout=timeout, metadata=_api_level_md(context, grpc_compression)
+            )
             if kwargs.get("_async", False):
                 cb = kwargs.get("_callback")
                 f = MutationFuture(rf, cb, timeout=timeout, **kwargs)
@@ -1376,19 +1380,21 @@ class GrpcHandler:
         request: milvus_types.SearchRequest,
         timeout: Optional[float] = None,
         context: Optional[CallContext] = None,
+        grpc_compression: Optional[str] = None,
         **kwargs,
     ):
+        metadata = _api_level_md(context, grpc_compression)
         try:
             if kwargs.get("_async", False):
                 future = self._stub.Search.future(
                     request,
                     timeout=timeout,
-                    metadata=_api_level_md(context),
+                    metadata=metadata,
                 )
                 func = kwargs.get("_callback")
                 return SearchFuture(future, func)
 
-            response = self._stub.Search(request, timeout=timeout, metadata=_api_level_md(context))
+            response = self._stub.Search(request, timeout=timeout, metadata=metadata)
             if response is None:
                 raise MilvusException(message="Received None response from server during search")
             check_status(response.status)
@@ -1453,6 +1459,7 @@ class GrpcHandler:
         function_chains: Optional[Union[FunctionChain, List[FunctionChain]]] = None,
         highlighter: Optional[Highlighter] = None,
         context: Optional[CallContext] = None,
+        grpc_compression: Optional[str] = None,
         **kwargs,
     ):
         if isinstance(ids, (int, str)):
@@ -1507,7 +1514,12 @@ class GrpcHandler:
             **kwargs,
         )
         return self._execute_search(
-            request, timeout, round_decimal=round_decimal, context=context, **kwargs
+            request,
+            timeout,
+            context=context,
+            round_decimal=round_decimal,
+            grpc_compression=grpc_compression,
+            **kwargs,
         )
 
     @retry_on_rpc_failure()

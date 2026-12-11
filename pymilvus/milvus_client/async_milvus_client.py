@@ -449,6 +449,11 @@ class AsyncMilvusClient(BaseMilvusClient):
         partition_name: Optional[str] = "",
         **kwargs,
     ) -> Dict:
+        """Insert rows into a collection.
+
+        Set ``grpc_compression`` to "gzip" or "identity" (uncompressed) for
+        this request. The default uses the channel's compression setting.
+        """
         # If no data provided, we cannot input anything
         if isinstance(data, dict):
             data = [data]
@@ -628,6 +633,8 @@ class AsyncMilvusClient(BaseMilvusClient):
         at init or data needs to have been inserted.
 
         Args:
+            grpc_compression (str, optional): Send this request with "gzip" or "identity"
+                (uncompressed). Defaults to the channel's compression setting.
             collection_name (str): The name of the collection to search.
             data (Optional[Union[List[list], list]]): The vector/vectors/embedding
                 list to search. Defaults to None.
