@@ -362,7 +362,15 @@ def retry_on_rpc_failure(
                             raise e from e
                         # Notify connection manager of retryable RPC errors for recovery
                         if args and hasattr(args[0], "_on_rpc_error"):
-                            await args[0]._on_rpc_error(e)
+                            try:
+                                await args[0]._on_rpc_error(e)
+                            except MilvusException as recovery_error:
+                                # A recovery that fails must not end the retry loop:
+                                # the next attempt may reach a healthy connection.
+                                LOGGER.debug(
+                                    f"[{func.__name__}] connection recovery failed: "
+                                    f"{recovery_error.message}"
+                                )
                         if is_timeout(start_time):
                             raise MilvusException(
                                 e.code(), f"{to_msg}, {_get_rpc_error_info(e, channel)}"
@@ -389,7 +397,14 @@ def retry_on_rpc_failure(
                             or e.compatible_code == common_pb2.RateLimit
                         )
                         if not should_retry and args and hasattr(args[0], "_on_rpc_error"):
-                            should_retry = await args[0]._on_rpc_error(e)
+                            try:
+                                should_retry = await args[0]._on_rpc_error(e)
+                            except MilvusException as recovery_error:
+                                LOGGER.debug(
+                                    f"[{func.__name__}] connection recovery failed: "
+                                    f"{recovery_error.message}"
+                                )
+                                should_retry = False
                         if should_retry:
                             await asyncio.sleep(back_off)
                             back_off = min(back_off * back_off_multiplier, max_back_off)
@@ -449,7 +464,15 @@ def retry_on_rpc_failure(
                         raise e from e
                     # Notify connection manager of retryable RPC errors for recovery
                     if args and hasattr(args[0], "_on_rpc_error"):
-                        args[0]._on_rpc_error(e)
+                        try:
+                            args[0]._on_rpc_error(e)
+                        except MilvusException as recovery_error:
+                            # A recovery that fails must not end the retry loop:
+                            # the next attempt may reach a healthy connection.
+                            LOGGER.debug(
+                                f"[{func.__name__}] connection recovery failed: "
+                                f"{recovery_error.message}"
+                            )
                     if timeout(start_time):
                         raise MilvusException(
                             e.code(), f"{to_msg}, {_get_rpc_error_info(e, channel)}"
@@ -475,7 +498,14 @@ def retry_on_rpc_failure(
                         e.code == ErrorCode.RATE_LIMIT or e.compatible_code == common_pb2.RateLimit
                     )
                     if not should_retry and args and hasattr(args[0], "_on_rpc_error"):
-                        should_retry = args[0]._on_rpc_error(e)
+                        try:
+                            should_retry = args[0]._on_rpc_error(e)
+                        except MilvusException as recovery_error:
+                            LOGGER.debug(
+                                f"[{func.__name__}] connection recovery failed: "
+                                f"{recovery_error.message}"
+                            )
+                            should_retry = False
                     if should_retry:
                         time.sleep(back_off)
                         back_off = min(back_off * back_off_multiplier, max_back_off)
