@@ -1525,6 +1525,7 @@ class GrpcHandler:
         **kwargs,
     ):
         function_chains = kwargs.pop("function_chains", None)
+        actual_rerank = rerank if rerank is not None else kwargs.get("ranker")
 
         check_pass_param(
             limit=limit,
@@ -1533,6 +1534,8 @@ class GrpcHandler:
             output_fields=output_fields,
             guarantee_timestamp=kwargs.get("guarantee_timestamp"),
             timeout=timeout,
+            reqs=reqs,
+            rerank=actual_rerank,
         )
 
         use_default_consistency = ts_utils.construct_guarantee_ts(

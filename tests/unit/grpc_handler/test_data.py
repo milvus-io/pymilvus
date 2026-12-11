@@ -150,6 +150,19 @@ class TestGrpcHandlerSearchOps:
             result = handler.hybrid_search("coll", [req], RRFRanker(), 10, _async=True)
             assert result is not None
 
+    @pytest.mark.parametrize("invalid_reqs", [1, "12-s", [1], ["abc"], None])
+    def test_hybrid_search_invalid_reqs(self, handler, invalid_reqs):
+        with pytest.raises(ParamError, match=r"`reqs` value .* is illegal"):
+            handler.hybrid_search("coll", invalid_reqs, RRFRanker(), 10)
+
+    @pytest.mark.parametrize("invalid_rerank", [1, "1", [1]])
+    def test_hybrid_search_invalid_rerank(self, handler, invalid_rerank):
+        req = AnnSearchRequest(
+            data=[[0.1, 0.2, 0.3, 0.4]], anns_field="vec", param={"metric_type": "L2"}, limit=10
+        )
+        with pytest.raises(ParamError, match=r"`rerank` value .* is illegal"):
+            handler.hybrid_search("coll", [req], invalid_rerank, 10)
+
     def test_search_stub_returns_none_raises_milvus_exception(self, handler):
         handler._stub.Search.return_value = None
 

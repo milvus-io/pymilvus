@@ -3,8 +3,10 @@ from typing import Any, Callable, Union
 
 import numpy as np
 
+from pymilvus.client.abstract import AnnSearchRequest, BaseRanker
 from pymilvus.exceptions import ParamError
 from pymilvus.grpc_gen import milvus_pb2 as milvus_types
+from pymilvus.orm.schema import Function
 from pymilvus.settings import Config
 
 from . import entity_helper
@@ -244,6 +246,18 @@ def is_legal_output_fields(output_fields: Any) -> bool:
     return all(is_legal_field_name(field) for field in output_fields)
 
 
+def is_legal_reqs(reqs: Any) -> bool:
+    if not isinstance(reqs, (list, tuple)):
+        return False
+    return all(isinstance(r, AnnSearchRequest) for r in reqs)
+
+
+def is_legal_rerank(rerank: Any) -> bool:
+    if rerank is None:
+        return True
+    return isinstance(rerank, (BaseRanker, Function))
+
+
 def is_legal_partition_name_array(tag_array: Any) -> bool:
     if tag_array is None:
         return True
@@ -386,6 +400,9 @@ class ParamChecker(metaclass=Singleton):
             "privilege_group": is_legal_privilege_group,
             "privileges": is_legal_privileges,
             "operate_privilege_group_type": is_legal_operate_privilege_group_type,
+            "reqs": is_legal_reqs,
+            "rerank": is_legal_rerank,
+            "ranker": is_legal_rerank,
         }
 
     def check(self, key: str, value: Callable):
