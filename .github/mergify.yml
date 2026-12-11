@@ -6,15 +6,15 @@ pull_request_rules:
         - base~=2\.\d
         - base~=3\.\d
       # Require that Python tests succeed on Windows (any Python version, any Windows build)
-      - "status-success~=Run Python Tests \\(\\d+\\.\\d+, windows-\\S+\\)"
+      - "check-success~=Run Python Tests \\(\\d+\\.\\d+, windows-\\S+\\)"
       # Require that Python tests succeed on Ubuntu (any Python version, any Ubuntu build)
-      - "status-success~=Run Python Tests \\(\\d+\\.\\d+, ubuntu-\\S+\\)"
+      - "check-success~=Run Python Tests \\(\\d+\\.\\d+, ubuntu-\\S+\\)"
       # Require that proto checks pass for any Python version
-      - "status-success~=Run Check Proto \\(\\d+\\.\\d+\\)"
+      - "check-success~=Run Check Proto \\(\\d+\\.\\d+\\)"
       # Require that code lint checks pass for any Python version
-      - "status-success~=Code lint check \\(\\d+\\.\\d+\\)"
+      - "check-success~=Code lint check \\(\\d+\\.\\d+\\)"
       # Require that patch coverage meets the threshold
-      - status-success=codecov/patch
+      - check-success=codecov/patch
     actions:
       label:
         add:
@@ -26,11 +26,11 @@ pull_request_rules:
         - base~=2\.\d
         - base~=3\.\d
       - or:
-        - "-status-success~=Run Python Tests \\(\\d+\\.\\d+, windows-\\S+\\)"
-        - "-status-success~=Run Python Tests \\(\\d+\\.\\d+, ubuntu-\\S+\\)"
-        - "-status-success~=Run Check Proto \\(\\d+\\.\\d+\\)"
-        - "-status-success~=Code lint check \\(\\d+\\.\\d+\\)"
-        - -status-success=codecov/patch
+        - "-check-success~=Run Python Tests \\(\\d+\\.\\d+, windows-\\S+\\)"
+        - "-check-success~=Run Python Tests \\(\\d+\\.\\d+, ubuntu-\\S+\\)"
+        - "-check-success~=Run Check Proto \\(\\d+\\.\\d+\\)"
+        - "-check-success~=Code lint check \\(\\d+\\.\\d+\\)"
+        - -check-success=codecov/patch
     actions:
       label:
         remove:
@@ -41,7 +41,7 @@ pull_request_rules:
         - base=master
         - base~=2\.\d
         - base~=3\.\d
-      - -status-success=DCO
+      - -check-success=DCO
     actions:
       label:
         remove:
@@ -55,7 +55,7 @@ pull_request_rules:
         - base=master
         - base~=2\.\d
         - base~=3\.\d
-      - status-success=DCO
+      - check-success=DCO
     actions:
       label:
         remove:
