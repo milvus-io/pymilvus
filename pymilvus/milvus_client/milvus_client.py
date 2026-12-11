@@ -2685,7 +2685,7 @@ class MilvusClient(BaseMilvusClient):
         """
         conn = self._get_connection()
         return conn.create_resource_group(
-            name, timeout, context=self._generate_call_context(**kwargs), **kwargs
+            name, timeout=timeout, context=self._generate_call_context(**kwargs), **kwargs
         )
 
     def update_resource_groups(
@@ -2703,7 +2703,9 @@ class MilvusClient(BaseMilvusClient):
             MilvusException: If anything goes wrong.
         """
         conn = self._get_connection()
-        return conn.update_resource_groups(configs, timeout, context=self._generate_call_context())
+        return conn.update_resource_groups(
+            configs, timeout=timeout, context=self._generate_call_context()
+        )
 
     def drop_resource_group(
         self,
@@ -2720,7 +2722,9 @@ class MilvusClient(BaseMilvusClient):
             MilvusException: If anything goes wrong.
         """
         conn = self._get_connection()
-        return conn.drop_resource_group(name, timeout, context=self._generate_call_context())
+        return conn.drop_resource_group(
+            name, timeout=timeout, context=self._generate_call_context()
+        )
 
     def describe_resource_group(self, name: str, timeout: Optional[float] = None):
         """Drop a resource group
@@ -2735,7 +2739,9 @@ class MilvusClient(BaseMilvusClient):
             MilvusException: If anything goes wrong.
         """
         conn = self._get_connection()
-        return conn.describe_resource_group(name, timeout, context=self._generate_call_context())
+        return conn.describe_resource_group(
+            name, timeout=timeout, context=self._generate_call_context()
+        )
 
     def list_running_requests(
         self,
@@ -2843,7 +2849,7 @@ class MilvusClient(BaseMilvusClient):
             MilvusException: If anything goes wrong.
         """
         conn = self._get_connection()
-        return conn.list_resource_groups(timeout, context=self._generate_call_context())
+        return conn.list_resource_groups(timeout=timeout, context=self._generate_call_context())
 
     def transfer_replica(
         self,
@@ -2871,7 +2877,7 @@ class MilvusClient(BaseMilvusClient):
             target_group,
             collection_name,
             num_replicas,
-            timeout,
+            timeout=timeout,
             context=self._generate_call_context(),
         )
 
