@@ -1,3 +1,4 @@
+import json
 import logging
 import os
 import random
@@ -6,7 +7,6 @@ from typing import Dict
 from unittest.mock import MagicMock, patch
 
 import numpy as np
-import orjson
 import pytest
 from pymilvus.client import entity_helper
 from pymilvus.client.field_data_extractors import get_field_data
@@ -271,13 +271,13 @@ class TestSearchResult:
             _make_scalar_field(
                 DataType.JSON,
                 "normal_json_field",
-                [orjson.dumps({str(i): i for i in range(3)}) for i in range(6)],
+                [json.dumps({str(i): i for i in range(3)}).encode() for i in range(6)],
                 field_id=111,
             ),
             _make_scalar_field(
                 DataType.JSON,
                 "$meta",
-                [orjson.dumps({str(i * 100): i}) for i in range(6)],
+                [json.dumps({str(i * 100): i}).encode() for i in range(6)],
                 field_id=112,
                 is_dynamic=True,
             ),
@@ -705,7 +705,7 @@ class TestSearchResultExtended:
         )
 
         sr = SearchResult(res_data)
-        with pytest.raises(orjson.JSONDecodeError):
+        with pytest.raises(json.JSONDecodeError):
             _ = sr[0][0].entity  # Trigger materialization
 
     def test_large_result_str(self):

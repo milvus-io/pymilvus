@@ -9,7 +9,6 @@ from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Seque
 from urllib import parse
 
 import grpc
-import orjson
 from grpc._cython import cygrpc
 
 from pymilvus.client.call_context import CallContext, _api_level_md
@@ -1839,7 +1838,7 @@ class GrpcHandler:
             info_dict["field_name"] = response.index_descriptions[0].field_name
             info_dict["index_name"] = response.index_descriptions[0].index_name
             if info_dict.get("params"):
-                info_dict["params"] = orjson.loads(info_dict["params"])
+                info_dict["params"] = json.loads(info_dict["params"])
             info_dict["total_rows"] = response.index_descriptions[0].total_rows
             info_dict["indexed_rows"] = response.index_descriptions[0].indexed_rows
             info_dict["pending_index_rows"] = response.index_descriptions[0].pending_index_rows
