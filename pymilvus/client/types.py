@@ -1,10 +1,11 @@
 import logging
 import time
 from dataclasses import asdict, dataclass, field
-from enum import IntEnum
+from enum import Enum, IntEnum
 from typing import Any, ClassVar, Dict, List, Optional, TypeVar, Union
 
 import numpy as np
+import orjson
 
 from pymilvus.exceptions import (
     AutoIDException,
@@ -1191,6 +1192,103 @@ Attributes:
 """
 
 
+_UNSET = object()
+
+
+class ExplainLevel(str, Enum):
+    """Verbosity level for execution explain output."""
+
+    SUMMARY = "summary"
+    DETAIL = "detail"
+
+    def __str__(self) -> str:
+        return self.value
+
+
+class ExplainFormat(str, Enum):
+    """Output encoding format for execution explain text."""
+
+    TEXT = "text"
+    JSON = "json"
+
+    def __str__(self) -> str:
+        return self.value
+
+
+class ExplainResult:
+    """Execution explain payload returned by Search, HybridSearch, or Query.
+
+    Attributes:
+        format (str): Output encoding format, typically ``"text"`` or ``"json"``.
+        text (str): Rendered execution explain tree text or JSON document.
+    """
+
+    def __init__(self, format: str = "", text: str = "") -> None:
+        self.format = format
+        self.text = text
+        self._parsed_data: Any = _UNSET
+
+    @classmethod
+    def from_proto(cls, pb: Optional[Any]) -> Optional["ExplainResult"]:
+        if pb is None:
+            return None
+        if isinstance(pb, cls):
+            return pb
+        fmt = getattr(pb, "format", None)
+        txt = getattr(pb, "text", None)
+        if not isinstance(fmt, str) or not isinstance(txt, str):
+            return None
+        if not fmt and not txt:
+            return None
+        return cls(format=fmt, text=txt)
+
+    def json(self) -> Any:
+        """Parse and return the explain text as a JSON object.
+
+        Raises:
+            ValueError: If ``format`` is explicitly non-JSON or ``text`` is not valid JSON.
+        """
+        if self.format and self.format.lower() != ExplainFormat.JSON.value:
+            msg = f"explain result format is {self.format!r}, not 'json'"
+            raise ValueError(msg)
+        return orjson.loads(self.text)
+
+    @property
+    def data(self) -> Any:
+        """Parsed JSON payload when ``format == 'json'``, otherwise ``None``."""
+        if self.format.lower() != ExplainFormat.JSON.value:
+            return None
+        if self._parsed_data is _UNSET:
+            self._parsed_data = orjson.loads(self.text)
+        return self._parsed_data
+
+    def __bool__(self) -> bool:
+        return bool(self.format or self.text)
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, ExplainResult):
+            return NotImplemented
+        return self.format == other.format and self.text == other.text
+
+    def __str__(self) -> str:
+        return self.text
+
+    def __repr__(self) -> str:
+        return f"ExplainResult(format={self.format!r}, text={self.text!r})"
+
+
+def extract_explain_result(response: Any) -> Optional[ExplainResult]:
+    """Safely extract an ExplainResult from a SearchResults or QueryResults response."""
+    if response is None:
+        return None
+    if isinstance(response, (milvus_types.SearchResults, milvus_types.QueryResults)):
+        if not response.HasField("explain"):
+            return None
+        return ExplainResult.from_proto(response.explain)
+    raw = getattr(response, "explain", None)
+    return ExplainResult.from_proto(raw)
+
+
 class HybridExtraList(list):
     """
     A list that holds partially eager and partially lazy row data.
@@ -1200,6 +1298,7 @@ class HybridExtraList(list):
 
     Attributes:
         extra (dict): Extra metadata associated with the result set.
+        explain (ExplainResult, optional): Execution explain payload if requested.
     """
 
     def __init__(
@@ -1209,12 +1308,14 @@ class HybridExtraList(list):
         extra: Optional[Dict] = None,
         dynamic_fields: Optional[List] = None,
         strict_float32: bool = False,
+        explain: Optional[ExplainResult] = None,
         **kwargs,
     ) -> None:
         super().__init__(*args, **kwargs)
         self._lazy_field_data = lazy_field_data
         self._dynamic_fields = dynamic_fields
         self.extra = OmitZeroDict(extra or {})
+        self.explain: Optional[ExplainResult] = ExplainResult.from_proto(explain)
         self._float_vector_np_array = {}
         self._has_materialized_float_vector = False
         self._strict_float32 = strict_float32
@@ -1357,13 +1458,21 @@ class ExtraList(list):
     A list that can hold extra information.
     Attributes:
         extra (dict): The extra information of the list.
+        explain (ExplainResult, optional): Execution explain payload if requested.
     Example:
         ExtraList([1, 2, 3], extra={"total": 3})
     """
 
-    def __init__(self, *args, extra: Optional[Dict] = None, **kwargs) -> None:
+    def __init__(
+        self,
+        *args,
+        extra: Optional[Dict] = None,
+        explain: Optional[ExplainResult] = None,
+        **kwargs,
+    ) -> None:
         super().__init__(*args, **kwargs)
         self.extra = OmitZeroDict(extra or {})
+        self.explain: Optional[ExplainResult] = ExplainResult.from_proto(explain)
 
     def __str__(self) -> str:
         """Only print at most 10 query results"""

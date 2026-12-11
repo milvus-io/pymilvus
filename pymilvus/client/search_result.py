@@ -4,7 +4,7 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 import numpy as np
 import orjson
 
-from pymilvus.client.types import DataType
+from pymilvus.client.types import DataType, ExplainResult
 from pymilvus.exceptions import MilvusException
 from pymilvus.grpc_gen import common_pb2, schema_pb2
 
@@ -243,6 +243,7 @@ class SearchResult(list):
     Attributes:
         recalls(List[float], optional): The recalls of the search result, one for each query.
         extra(Dict, optional): The extra information of the search result.
+        explain(ExplainResult, optional): Execution explain payload if requested.
     """
 
     def __init__(
@@ -251,6 +252,7 @@ class SearchResult(list):
         round_decimal: Optional[int] = None,
         status: Optional[common_pb2.Status] = None,
         session_ts: Optional[int] = 0,
+        explain: Optional[ExplainResult] = None,
     ):
         _data = self._parse_search_result_data(res, round_decimal)
         super().__init__(_data)
@@ -269,6 +271,9 @@ class SearchResult(list):
                 self.extra["scanned_total_bytes"] = int(status.extra_info["scanned_total_bytes"])
             if "cache_hit_ratio" in status.extra_info:
                 self.extra["cache_hit_ratio"] = float(status.extra_info["cache_hit_ratio"])
+
+        # execution explain payload
+        self.explain: Optional[ExplainResult] = ExplainResult.from_proto(explain)
 
         # iterator related
         self._session_ts = session_ts

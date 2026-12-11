@@ -30,6 +30,7 @@ class DataType(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
     Time: _ClassVar[DataType]
     Decimal: _ClassVar[DataType]
     UUID: _ClassVar[DataType]
+    Blob: _ClassVar[DataType]
     BinaryVector: _ClassVar[DataType]
     FloatVector: _ClassVar[DataType]
     Float16Vector: _ClassVar[DataType]
@@ -93,6 +94,7 @@ Date: DataType
 Time: DataType
 Decimal: DataType
 UUID: DataType
+Blob: DataType
 BinaryVector: DataType
 FloatVector: DataType
 Float16Vector: DataType

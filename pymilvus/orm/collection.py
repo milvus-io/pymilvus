@@ -1587,7 +1587,7 @@ class Collection:
             conn.drop_index(
                 collection_name=self._name,
                 field_name=tmp_index["field_name"],
-                index_name=index_name,
+                index_name=index_name or tmp_index.get("index_name", ""),
                 timeout=timeout,
                 context=context,
                 **copy_kwargs,

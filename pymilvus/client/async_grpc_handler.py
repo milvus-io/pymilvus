@@ -43,8 +43,15 @@ from .check import (
     is_legal_host,
     is_legal_port,
 )
-from .constants import ITERATOR_SESSION_TS_FIELD
+from .constants import (
+    EXPLAIN,
+    EXPLAIN_FORMAT,
+    INDEX_HINT_STRICT,
+    INDEX_HINTS,
+    ITERATOR_SESSION_TS_FIELD,
+)
 from .embedding_list import EmbeddingList
+from .index_utils import extract_created_index_name, resolve_index_state
 from .prepare import Prepare
 from .search_result import SearchResult
 from .types import (
@@ -66,6 +73,7 @@ from .types import (
     SnapshotInfo,
     State,
     Status,
+    extract_explain_result,
     get_extra_info,
     log_unanswered_request_nodes,
     parse_cancel_requests_result,
@@ -1020,6 +1028,7 @@ class AsyncGrpcHandler:
             round_decimal,
             status=response.status,
             session_ts=response.session_ts,
+            explain=extract_explain_result(response),
         )
 
     async def _execute_hybrid_search(
@@ -1034,7 +1043,12 @@ class AsyncGrpcHandler:
         )
         check_status(response.status)
         round_decimal = kwargs.get("round_decimal", -1)
-        return SearchResult(response.results, round_decimal, status=response.status)
+        return SearchResult(
+            response.results,
+            round_decimal,
+            status=response.status,
+            explain=extract_explain_result(response),
+        )
 
     @retry_on_rpc_failure()
     async def search(
@@ -1159,6 +1173,14 @@ class AsyncGrpcHandler:
             data = req.data
             req_kwargs = dict(kwargs)
             req_kwargs.pop("function_chains", None)
+            req_kwargs.pop(EXPLAIN, None)
+            req_kwargs.pop(EXPLAIN_FORMAT, None)
+            req_kwargs.pop(INDEX_HINTS, None)
+            req_kwargs.pop(INDEX_HINT_STRICT, None)
+            if req.index_hints is not None:
+                req_kwargs[INDEX_HINTS] = req.index_hints
+            if req.index_hint_strict is not None:
+                req_kwargs[INDEX_HINT_STRICT] = req.index_hint_strict
             # Convert EmbeddingList to flat array if present
             if isinstance(data, list) and len(data) > 0 and isinstance(data[0], EmbeddingList):
                 data = [emb_list.to_flat_array() for emb_list in data]
@@ -1224,9 +1246,14 @@ class AsyncGrpcHandler:
         )
         check_status(status)
 
+        # Use server-resolved index_name from Status.extra_info when available.
+        # Do NOT hardcode server default index naming rules in the SDK; older
+        # servers without extra_info["index_name"] fall back to waiting for all
+        # matching indexes on field_name.
+        resolved_index_name = index_name or extract_created_index_name(status)
         index_success, fail_reason = await self.wait_for_creating_index(
             collection_name=collection_name,
-            index_name=index_name,
+            index_name=resolved_index_name,
             timeout=timeout,
             field_name=field_name,
             context=context,
@@ -1264,7 +1291,12 @@ class AsyncGrpcHandler:
             if state == IndexState.Failed:
                 return False, fail_reason
             end = time.time()
-            if isinstance(timeout, int) and end - start > timeout:
+            if (
+                timeout is not None
+                and not isinstance(timeout, bool)
+                and isinstance(timeout, (int, float))
+                and end - start > timeout
+            ):
                 msg = (
                     f"collection {collection_name} create index {index_name} timeout in {timeout}s"
                 )
@@ -1280,23 +1312,24 @@ class AsyncGrpcHandler:
         context: Optional[CallContext] = None,
         **kwargs,
     ):
-        request = Prepare.describe_index_request(collection_name, index_name, timestamp)
+        field_name = kwargs.pop("field_name", "")
+        request = Prepare.describe_index_request(
+            collection_name,
+            index_name,
+            timestamp,
+            field_name=field_name if not index_name else "",
+        )
         response = await self._async_stub.DescribeIndex(
             request, timeout=timeout, metadata=_api_level_md(context)
         )
         status = response.status
         check_status(status)
 
-        if len(response.index_descriptions) == 1:
-            index_desc = response.index_descriptions[0]
-            return index_desc.state, index_desc.index_state_fail_reason
-        field_name = kwargs.pop("field_name", "")
-        if field_name != "":
-            for index_desc in response.index_descriptions:
-                if index_desc.field_name == field_name:
-                    return index_desc.state, index_desc.index_state_fail_reason
-
-        raise AmbiguousIndexName(message=ExceptionsMessage.AmbiguousIndexName)
+        return resolve_index_state(
+            response.index_descriptions,
+            index_name=index_name,
+            field_name=field_name,
+        )
 
     @retry_on_rpc_failure()
     async def drop_index(
@@ -1553,6 +1586,7 @@ class AsyncGrpcHandler:
             extra=extra_dict,
             dynamic_fields=dynamic_fields,
             strict_float32=strict_float32,
+            explain=extract_explain_result(response),
         )
 
     @retry_on_rpc_failure()

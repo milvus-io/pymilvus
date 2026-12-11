@@ -48,6 +48,12 @@ ITER_SEARCH_ID_KEY = "search_iter_id"
 ITER_SEARCH_CURSOR_KEY = "search_iter_cursor"
 PAGE_RETAIN_ORDER_FIELD = "page_retain_order"
 HINTS = "hints"
+INDEX_HINTS = "index_hints"
+INDEX_HINT_STRICT = "index_hint_strict"
+EXPLAIN = "explain"
+EXPLAIN_FORMAT = "explain_format"
+INDEX_VISIBLE = "visible"
+INDEX_NAME = "index_name"
 
 INT64_MAX = 9223372036854775807
 MAX_BATCH_SIZE = 16384
