@@ -1,8 +1,8 @@
+import json
 import logging
 from typing import Any, Dict, List, Optional, Tuple, Union
 
 import numpy as np
-import orjson
 
 from pymilvus.client.types import DataType
 from pymilvus.exceptions import MilvusException
@@ -568,7 +568,7 @@ def extract_struct_field_value(field_data: schema_pb2.FieldData, index: int) -> 
             return field_data.scalars.string_data.data[index]
     elif field_data.type == DataType.JSON:
         if index < len(field_data.scalars.json_data.data):
-            return orjson.loads(field_data.scalars.json_data.data[index])
+            return json.loads(field_data.scalars.json_data.data[index])
     elif field_data.type == DataType.FLOAT_VECTOR:
         dim = field_data.vectors.dim
         start_idx = index * dim

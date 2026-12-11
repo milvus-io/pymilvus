@@ -1,7 +1,8 @@
 """Tests for search and query Prepare methods."""
 
+import json
+
 import numpy as np
-import orjson
 import pytest
 from pymilvus import DataType, Function, FunctionType
 from pymilvus.client.abstract import BaseRanker
@@ -111,7 +112,7 @@ class TestSearchRequestsWithExpr:
         params_dict = None
         for kv in req.search_params:
             if kv.key == "params":
-                params_dict = orjson.loads(kv.value)
+                params_dict = json.loads(kv.value)
                 break
         assert params_dict is not None, "params key missing from search_params"
         assert (
