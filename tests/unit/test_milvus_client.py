@@ -1341,6 +1341,94 @@ class TestMilvusClientSearchOps:
         mock_v1.assert_called_once()
         assert mock_v1.call_args.kwargs["ann_field"] == "vector"
 
+    @pytest.mark.parametrize(
+        "method,iterator,schema,call_kwargs",
+        [
+            pytest.param(
+                "query_iterator",
+                "QueryIterator",
+                {"fields": [{"name": "id", "is_primary": True, "type": DataType.INT64}]},
+                {},
+                id="query_iterator",
+            ),
+            pytest.param(
+                "search_iterator",
+                "SearchIteratorV2",
+                None,
+                {"data": [[0.1, 0.2]]},
+                id="search_iterator_v2",
+            ),
+        ],
+    )
+    def test_iterator_maps_filter_params_to_expr_params(
+        self, mc, method, iterator, schema, call_kwargs
+    ):
+        client, handler = mc
+        if schema is not None:
+            handler._get_schema.return_value = (schema, 100)
+        with patch(f"pymilvus.milvus_client.milvus_client.{iterator}") as mock_iter:
+            getattr(client, method)(
+                "col", filter="id < {n}", filter_params={"n": 10}, **call_kwargs
+            )
+
+        rpc_options = mock_iter.call_args.kwargs["rpc_options"]
+        assert rpc_options["expr_params"] == {"n": 10}
+        assert "filter_params" not in rpc_options
+
+    def test_search_iterator_v1_maps_filter_params_to_expr_params(self, mc):
+        client, handler = mc
+        handler._get_schema.return_value = (
+            {
+                "fields": [
+                    {"name": "id", "type": DataType.INT64},
+                    {"name": "vector", "type": DataType.FLOAT_VECTOR},
+                ]
+            },
+            100,
+        )
+        with patch(
+            "pymilvus.milvus_client.milvus_client.SearchIteratorV2",
+            side_effect=ServerVersionIncompatibleException(message="fallback"),
+        ), patch("pymilvus.milvus_client.milvus_client.SearchIterator") as mock_v1:
+            client.search_iterator(
+                "col",
+                data=[[0.1, 0.2]],
+                filter="id < {n}",
+                filter_params={"n": 10},
+                search_params={"metric_type": "L2"},
+            )
+
+        rpc_options = mock_v1.call_args.kwargs["rpc_options"]
+        assert rpc_options["expr_params"] == {"n": 10}
+        assert "filter_params" not in rpc_options
+
+    @pytest.mark.parametrize(
+        "method,iterator,call_kwargs",
+        [
+            pytest.param("query_iterator", "QueryIterator", {}, id="query_iterator"),
+            pytest.param(
+                "search_iterator", "SearchIteratorV2", {"data": [[0.1, 0.2]]}, id="search_iterator"
+            ),
+        ],
+    )
+    def test_iterator_rejects_both_filter_params_and_expr_params(
+        self, mc, method, iterator, call_kwargs
+    ):
+        client, handler = mc
+        with patch(f"pymilvus.milvus_client.milvus_client.{iterator}") as mock_iter, pytest.raises(
+            TypeError, match="filter_params and expr_params"
+        ):
+            getattr(client, method)(
+                "col",
+                filter="id < {n}",
+                filter_params={"n": 10},
+                expr_params={"n": 20},
+                **call_kwargs,
+            )
+
+        mock_iter.assert_not_called()
+        handler._get_schema.assert_not_called()
+
 
 class TestMilvusClientSession:
     @pytest.mark.parametrize(

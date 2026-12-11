@@ -56,6 +56,23 @@ from .optimize_task import OptimizeResult, OptimizeTask, ProgressStage, parse_ta
 logger = logging.getLogger(__name__)
 
 
+def _filter_params_to_expr_params(kwargs: Dict[str, Any]) -> Dict[str, Any]:
+    """Map the public ``filter_params`` kwarg to the ``expr_params`` name the handler expects.
+
+    ``search``, ``query`` and ``delete`` do this inline; the iterators pass ``kwargs`` on as
+    RPC options, so without it the template values never reach the server.
+
+    Passing both names raises ``TypeError``, as ``search``, ``query`` and ``delete`` already do.
+    """
+    if "filter_params" in kwargs:
+        if "expr_params" in kwargs:
+            msg = "filter_params and expr_params are aliases; pass only one of them"
+            raise TypeError(msg)
+        kwargs = dict(kwargs)
+        kwargs["expr_params"] = kwargs.pop("filter_params")
+    return kwargs
+
+
 class MilvusClient(BaseMilvusClient):
     """The Milvus Client"""
 
@@ -678,6 +695,7 @@ class MilvusClient(BaseMilvusClient):
         if filter is not None and not isinstance(filter, str):
             raise DataTypeNotMatchException(message=ExceptionsMessage.ExprType % type(filter))
 
+        kwargs = _filter_params_to_expr_params(kwargs)
         conn = self._get_connection()
         context = self._generate_call_context(**kwargs)
         # set up schema for iterator from cache
@@ -766,7 +784,7 @@ class MilvusClient(BaseMilvusClient):
         """
 
         conn = self._get_connection()
-        kwargs = self._with_cluster_id(kwargs)
+        kwargs = self._with_cluster_id(_filter_params_to_expr_params(kwargs))
         context = self._generate_call_context(**kwargs)
 
         # compatibility logic, change this when support get version from server
