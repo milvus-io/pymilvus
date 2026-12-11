@@ -2608,3 +2608,30 @@ def test_milvus_client_conditional_result_indexes(condition):
             assert response["succ_index"] == [0, 2]
         else:
             assert "succ_index" not in response
+
+
+class TestMilvusClientContextManagerAndTyping:
+    def test_context_manager_closes_on_exit(self):
+        handler = _make_handler()
+        with patch("pymilvus.client.grpc_handler.GrpcHandler", return_value=handler):
+            with MilvusClient() as client:
+                assert isinstance(client, MilvusClient)
+                assert client._handler is handler
+            assert client._handler is None
+
+    def test_context_manager_closes_on_exception(self):
+        handler = _make_handler()
+        with patch("pymilvus.client.grpc_handler.GrpcHandler", return_value=handler):
+            with pytest.raises(RuntimeError, match="boom"):
+                with MilvusClient() as client:
+                    assert client._handler is handler
+                    raise RuntimeError("boom")
+            assert client._handler is None
+
+    def test_py_typed_marker_present(self):
+        import pathlib  # noqa: PLC0415
+
+        import pymilvus  # noqa: PLC0415
+
+        marker = pathlib.Path(pymilvus.__file__).resolve().parent / "py.typed"
+        assert marker.is_file()

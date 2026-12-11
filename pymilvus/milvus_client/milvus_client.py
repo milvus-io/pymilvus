@@ -1,7 +1,8 @@
 import copy
 import logging
 import time
-from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Union
+import types
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Type, Union
 
 from pymilvus.client import type_info
 from pymilvus.client.abstract import AnnSearchRequest, BaseRanker
@@ -127,6 +128,19 @@ class MilvusClient(BaseMilvusClient):
         validate_param("cluster_id", cluster_id, str)
         return MilvusClientSession(self, cluster_id)
 
+    def __enter__(self) -> "MilvusClient":  # noqa: PYI034
+        """Context manager entry: return self."""
+        return self
+
+    def __exit__(
+        self,
+        exc_type: Optional[Type[BaseException]],
+        exc_val: Optional[BaseException],
+        exc_tb: Optional[types.TracebackType],
+    ) -> None:
+        """Context manager exit: close the client."""
+        self.close()
+
     def create_collection(
         self,
         collection_name: str,
@@ -140,7 +154,34 @@ class MilvusClient(BaseMilvusClient):
         schema: Optional[CollectionSchema] = None,
         index_params: Optional[IndexParams] = None,
         **kwargs,
-    ):
+    ) -> None:
+        """Create a collection using either quick setup or a custom schema.
+
+        When ``schema`` is None, creates a collection with a primary key field, a
+        float vector field of length ``dimension``, dynamic fields enabled by default,
+        an AUTOINDEX on the vector field, and loads the collection automatically.
+        When ``schema`` is provided, creates the collection with that schema and
+        optionally creates indexes and loads it if ``index_params`` is given.
+
+        Args:
+            collection_name (str): Name of the collection to create.
+            dimension (int, optional): Vector dimension for quick setup. Required
+                when ``schema`` is None.
+            primary_field_name (str, optional): Primary key field name for quick
+                setup. Defaults to "id".
+            id_type (str, optional): Primary key type ("int" or "string") for quick
+                setup. Defaults to "int".
+            vector_field_name (str, optional): Vector field name for quick setup.
+                Defaults to "vector".
+            metric_type (str, optional): Distance metric type for quick setup.
+                Defaults to "COSINE".
+            auto_id (bool, optional): Whether to auto-generate primary keys in quick
+                setup. Defaults to False.
+            timeout (float, optional): RPC timeout in seconds. Defaults to None.
+            schema (CollectionSchema, optional): Custom collection schema.
+            index_params (IndexParams, optional): Optional index definitions to apply
+                when creating a collection with a custom schema.
+        """
         if schema is None:
             return self._fast_create_collection(
                 collection_name,
@@ -214,7 +255,19 @@ class MilvusClient(BaseMilvusClient):
         index_params: IndexParams,
         timeout: Optional[float] = None,
         **kwargs,
-    ):
+    ) -> None:
+        """Create one or more indexes on fields of an existing collection.
+
+        Args:
+            collection_name (str): Name of the target collection.
+            index_params (IndexParams): Non-empty ``IndexParams`` built via
+                ``prepare_index_params()``.
+            timeout (float, optional): RPC timeout in seconds. Defaults to None.
+
+        Raises:
+            ParamError: If ``index_params`` is empty or invalid.
+            MilvusException: If index creation fails.
+        """
         validate_param("collection_name", collection_name, str)
         validate_param("index_params", index_params, IndexParams)
         if len(index_params) == 0:
@@ -249,19 +302,19 @@ class MilvusClient(BaseMilvusClient):
         partition_name: Optional[str] = "",
         **kwargs,
     ) -> Dict:
-        """Insert data into the collection.
-
-        If the Milvus Client was initiated without an existing Collection, the first dict passed
-        in will be used to initiate the collection.
+        """Insert rows into an existing collection.
 
         Args:
-            data (List[Dict[str, any]]): A list of dicts to pass in. If list not provided, will
-                cast to list.
-            timeout (float, optional): The timeout to use, will override init timeout. Defaults
-                to None.
+            collection_name (str): Name of the collection to insert into.
+            data (Union[Dict, List[Dict]]): A single row dict or list of row dicts
+                matching the collection schema.
+            timeout (float, optional): The timeout to use, overriding the client init
+                timeout. Defaults to None.
+            partition_name (str, optional): Target partition name. Defaults to "".
 
         Raises:
-            DataNotMatchException: If the data has missing fields an exception will be thrown.
+            TypeError: If ``data`` is not a dict or list of dicts.
+            DataNotMatchException: If the data has missing or mismatched fields.
             MilvusException: General Milvus error on insert.
 
         Returns:
@@ -1015,6 +1068,15 @@ class MilvusClient(BaseMilvusClient):
     def get_collection_stats(
         self, collection_name: str, timeout: Optional[float] = None, **kwargs
     ) -> Dict:
+        """Return statistics for a collection, including ``row_count``.
+
+        Args:
+            collection_name (str): Name of the target collection.
+            timeout (float, optional): RPC timeout in seconds. Defaults to None.
+
+        Returns:
+            Dict: Collection statistics mapping (e.g. ``{"row_count": ...}``).
+        """
         conn = self._get_connection()
         stats = conn.get_collection_stats(
             collection_name, timeout=timeout, context=self._generate_call_context(**kwargs)
@@ -1024,7 +1086,18 @@ class MilvusClient(BaseMilvusClient):
             result["row_count"] = int(result["row_count"])
         return result
 
-    def describe_collection(self, collection_name: str, timeout: Optional[float] = None, **kwargs):
+    def describe_collection(
+        self, collection_name: str, timeout: Optional[float] = None, **kwargs
+    ) -> Dict:
+        """Return detailed metadata and schema information for a collection.
+
+        Args:
+            collection_name (str): Name of the target collection.
+            timeout (float, optional): RPC timeout in seconds. Defaults to None.
+
+        Returns:
+            Dict: Collection description including fields, functions, and properties.
+        """
         conn = self._get_connection()
         result = conn.describe_collection(
             collection_name,
@@ -1041,7 +1114,18 @@ class MilvusClient(BaseMilvusClient):
 
         return result
 
-    def has_collection(self, collection_name: str, timeout: Optional[float] = None, **kwargs):
+    def has_collection(
+        self, collection_name: str, timeout: Optional[float] = None, **kwargs
+    ) -> bool:
+        """Check whether a collection exists.
+
+        Args:
+            collection_name (str): Name of the collection to check.
+            timeout (float, optional): RPC timeout in seconds. Defaults to None.
+
+        Returns:
+            bool: True if the collection exists, False otherwise.
+        """
         conn = self._get_connection()
         return conn.has_collection(
             collection_name,
@@ -1050,12 +1134,24 @@ class MilvusClient(BaseMilvusClient):
             **kwargs,
         )
 
-    def list_collections(self, **kwargs):
+    def list_collections(self, **kwargs) -> List[str]:
+        """List all collection names in the current database.
+
+        Returns:
+            List[str]: Names of existing collections.
+        """
         conn = self._get_connection()
         return conn.list_collections(context=self._generate_call_context(**kwargs), **kwargs)
 
-    def drop_collection(self, collection_name: str, timeout: Optional[float] = None, **kwargs):
-        """Delete the collection stored in this object"""
+    def drop_collection(
+        self, collection_name: str, timeout: Optional[float] = None, **kwargs
+    ) -> None:
+        """Drop an existing collection and all of its data.
+
+        Args:
+            collection_name (str): Name of the collection to drop.
+            timeout (float, optional): RPC timeout in seconds. Defaults to None.
+        """
         conn = self._get_connection()
         conn.drop_collection(
             collection_name,
@@ -1122,15 +1218,22 @@ class MilvusClient(BaseMilvusClient):
             raise MilvusException(message="should create connection first")
         return self._handler
 
-    def close(self):
+    def close(self) -> None:
         """Close the client and release the connection."""
         if self._handler is None:
             return
         self._manager.release(self._handler, client=self)
         self._handler = None
 
-    def load_collection(self, collection_name: str, timeout: Optional[float] = None, **kwargs):
-        """Loads the collection."""
+    def load_collection(
+        self, collection_name: str, timeout: Optional[float] = None, **kwargs
+    ) -> None:
+        """Load the collection into memory for search and query operations.
+
+        Args:
+            collection_name (str): Name of the collection to load.
+            timeout (float, optional): RPC timeout in seconds. Defaults to None.
+        """
         conn = self._get_connection()
         conn.load_collection(
             collection_name,
@@ -1139,7 +1242,15 @@ class MilvusClient(BaseMilvusClient):
             **kwargs,
         )
 
-    def release_collection(self, collection_name: str, timeout: Optional[float] = None, **kwargs):
+    def release_collection(
+        self, collection_name: str, timeout: Optional[float] = None, **kwargs
+    ) -> None:
+        """Release the collection from memory.
+
+        Args:
+            collection_name (str): Name of the collection to release.
+            timeout (float, optional): RPC timeout in seconds. Defaults to None.
+        """
         conn = self._get_connection()
         conn.release_collection(
             collection_name,
@@ -2398,7 +2509,7 @@ class MilvusClient(BaseMilvusClient):
         collection_name: str,
         timeout: Optional[float] = None,
         **kwargs,
-    ):
+    ) -> None:
         """Seal all segments in the collection. Inserts after flushing will be written into
             new segments.
 
