@@ -1,7 +1,7 @@
+import json
 import struct
 from types import SimpleNamespace
 
-import orjson
 import pytest
 from pymilvus.client.field_data_extractors import (
     array_cell_length,
@@ -63,7 +63,7 @@ def _vector_field(dtype, name, dim, data, valid_data=None):
 
 def test_decode_scalar_json_and_array_cells():
     scalar = _scalar_field(DataType.VARCHAR, "text", ["a", "b"], valid_data=[True, False])
-    json_field = _scalar_field(DataType.JSON, "json", [orjson.dumps({"x": 1})])
+    json_field = _scalar_field(DataType.JSON, "json", [json.dumps({"x": 1}).encode()])
     array_field = schema_pb2.FieldData(type=DataType.ARRAY, field_name="array")
     array_field.scalars.array_data.element_type = DataType.INT32
     array_field.scalars.array_data.data.append(

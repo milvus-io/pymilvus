@@ -6,7 +6,6 @@ from collections.abc import Sized
 from typing import Any, Dict, Iterable, List, Optional
 
 import numpy as np
-import orjson
 
 from pymilvus.exceptions import (
     DataNotMatchException,
@@ -223,6 +222,11 @@ def entity_to_str_arr(entity_values: Any, field_info: Any, check: bool = True):
     return convert_to_str_array(entity_values, field_info, check=check)
 
 
+def _reject_json_constant(value: str) -> None:
+    msg = f"Invalid JSON constant: {value}"
+    raise ValueError(msg)
+
+
 def convert_to_json(obj: object):
     def preprocess_numpy_types(obj: Any):
         """
@@ -245,13 +249,14 @@ def convert_to_json(obj: object):
         while stack:
             current, parent, key_or_idx = stack.pop()
 
-            # Handle numpy types (leaf nodes)
+            # Handle numpy and non-finite float types
             if isinstance(current, np.ndarray):
-                assign_to_parent(current.tolist())
+                stack.append((current.tolist(), parent, key_or_idx))
             elif isinstance(current, np.integer):
                 assign_to_parent(int(current))
-            elif isinstance(current, np.floating):
-                assign_to_parent(float(current))
+            elif isinstance(current, (float, np.floating)):
+                val = float(current)
+                assign_to_parent(val if math.isfinite(val) else None)
             elif isinstance(current, np.bool_):
                 assign_to_parent(bool(current))
             elif isinstance(current, dict):
@@ -261,7 +266,7 @@ def convert_to_json(obj: object):
                 # Add items to stack for processing (reverse order to maintain original order)
                 for k, v in reversed(tuple(current.items())):
                     stack.append((v, processed, k))
-            elif isinstance(current, list):
+            elif isinstance(current, (list, tuple)):
                 # Process list: create new list with placeholders first
                 processed = [None] * len(current)
                 assign_to_parent(processed)
@@ -277,8 +282,8 @@ def convert_to_json(obj: object):
     # Handle JSON string input
     if isinstance(obj, str):
         try:
-            # Validate JSON string by parsing it
-            parsed_obj = orjson.loads(obj)
+            # Validate JSON string by parsing it (reject non-RFC-8259 NaN/Infinity tokens)
+            parsed_obj = json.loads(obj, parse_constant=_reject_json_constant)
             # If it's a valid JSON string, validate dict keys if it's a dict
             if isinstance(parsed_obj, dict):
                 for k in parsed_obj:
@@ -302,15 +307,9 @@ def convert_to_json(obj: object):
 
     processed_obj = preprocess_numpy_types(obj)
 
-    # Try orjson first (faster), fallback to standard json for deeply nested structures
-    try:
-        return orjson.dumps(processed_obj)
-    except (TypeError, RecursionError) as e:
-        # orjson has recursion limits (~500 levels), fallback to standard json library
-        # Standard json.dumps can handle up to ~999 levels with default recursion limit (1000)
-        if "Recursion limit" in str(e) or isinstance(e, RecursionError):
-            return json.dumps(processed_obj).encode(Config.EncodeProtocol)
-        raise
+    return json.dumps(
+        processed_obj, ensure_ascii=False, separators=(",", ":"), allow_nan=False
+    ).encode(Config.EncodeProtocol)
 
 
 def convert_to_json_arr(objs: List[object], field_info: Any):
