@@ -1,16 +1,15 @@
 import datetime
 import importlib.util
+import json
 import struct
 import time
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Optional, Tuple, Union
 
-import orjson
 from dateutil.parser import isoparse
 
 from pymilvus.exceptions import MilvusException, ParamError, SchemaMismatchRetryableException
 from pymilvus.grpc_gen import common_pb2
-from pymilvus.settings import Config
 
 from .constants import LOGICAL_BITS, LOGICAL_BITS_MASK
 from .types import DataType
@@ -311,7 +310,7 @@ def dumps(v: Union[dict, str]) -> str:
     # Use JSON serialization for dicts to ensure proper formatting
     # For other types (strings, numbers, booleans), use str() to maintain compatibility
     if isinstance(v, dict):
-        return orjson.dumps(v).decode(Config.EncodeProtocol)
+        return json.dumps(v, ensure_ascii=False, separators=(",", ":"))
     return str(v)
 
 

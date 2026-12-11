@@ -1,8 +1,7 @@
 import abc
+import json
 import logging
 from typing import Any, Dict, List, Optional, Union
-
-import orjson
 
 from pymilvus.exceptions import DataTypeNotMatchException, ExceptionsMessage, ParamError
 from pymilvus.function_chain import FunctionChain
@@ -68,7 +67,7 @@ class FieldSchema:
         for type_param in raw.type_params:
             if type_param.key == "params":
                 try:
-                    self.params[type_param.key] = orjson.loads(type_param.value)
+                    self.params[type_param.key] = json.loads(type_param.value)
                 except Exception as e:
                     logger.error(
                         f"FieldSchema::__pack::65::Failed to load JSON type_param.value: {e}, original data: {type_param.value}"
@@ -100,7 +99,7 @@ class FieldSchema:
         for index_param in raw.index_params:
             if index_param.key == "params":
                 try:
-                    index_dict[index_param.key] = orjson.loads(index_param.value)
+                    index_dict[index_param.key] = json.loads(index_param.value)
                 except Exception as e:
                     logger.error(
                         f"FieldSchema::__pack::92::Failed to load JSON index_param.value: {e}, original data: {index_param.value}"
@@ -178,8 +177,8 @@ class StructArrayFieldSchema:
         for kv in raw.type_params:
             key = kv.key if kv.key != "mmap.enabled" else "mmap_enabled"
             try:
-                value = orjson.loads(kv.value)
-            except (orjson.JSONDecodeError, ValueError):
+                value = json.loads(kv.value)
+            except ValueError:
                 value = kv.value
             self.params[key] = value
 
