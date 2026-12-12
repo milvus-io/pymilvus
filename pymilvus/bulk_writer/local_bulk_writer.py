@@ -64,11 +64,10 @@ class LocalBulkWriter(BulkWriter):
             self._exit()
 
     def _exit(self):
-        # wait flush thread
-        if len(self._working_thread) > 0:
-            for k, th in self._working_thread.items():
-                logger.info(f"Wait flush thread '{k}' to finish")
-                th.join()
+        # Flush threads remove themselves from the registry before join() returns.
+        for name, thread in self._working_thread.copy().items():
+            logger.info(f"Wait flush thread '{name}' to finish")
+            thread.join()
 
         self._rm_dir()
 
