@@ -51,6 +51,15 @@ class TestLocalBulkWriter:
             type(writer._buffer), "row_count", new_callable=PropertyMock, return_value=value
         )
 
+    @pytest.mark.parametrize("text", ["a" * 512, "é" * 256])
+    def test_varchar_max_length_uses_utf8_bytes(self, writer, text):
+        writer.append_row({"id": 1, "vector": [1.0] * 128, "text": text})
+        assert writer.buffer_size == 8 + 128 * 4 + 512
+
+        with pytest.raises(MilvusException, match="Illegal varchar value"):
+            writer.append_row({"id": 2, "vector": [1.0] * 128, "text": "é" * 257})
+        assert writer.buffer_row_count == 1
+
     @patch("uuid.uuid4")
     def test_init(self, mock_uuid, simple_schema, temp_dir):
         mock_uuid.return_value = "test-uuid"
