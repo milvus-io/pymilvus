@@ -5,9 +5,8 @@ consumers decide materialization policy and call these helpers for the shared
 type facts: protobuf slot, row width, and validity-mask handling.
 """
 
+import json
 from typing import Any, List, Optional
-
-import orjson
 
 from pymilvus.client import type_info
 from pymilvus.client.types import DataType
@@ -163,7 +162,7 @@ def decode_cell(
 
     if field_type == DataType.JSON:
         data = field_data.scalars.json_data.data
-        return None if logical_index >= len(data) else orjson.loads(data[logical_index])
+        return None if logical_index >= len(data) else json.loads(data[logical_index])
 
     if field_type == DataType.ARRAY:
         return decode_array_cell(field_data, logical_index)

@@ -20,7 +20,6 @@ keywords = ["milvus", "vector database", "sdk", "similarity search"]
 dependencies=[
     "grpcio>=1.66.2,!=1.68.0,!=1.68.1,!=1.69.0,!=1.70.0,!=1.70.1,!=1.71.0,!=1.72.1,!=1.73.0; python_version < '3.14'",
     "grpcio>=1.75.1; python_version >= '3.14'",
-    "orjson>=3.10.15", # orjson 3.10.15 is the last version to support python3.8
     "protobuf>=5.27.2", # aligned with grpcio-tools generated codes
     "python-dotenv>=1.0.1, <2.0.0",
     "pandas>=1.2.4",

@@ -1,9 +1,9 @@
+import json
 import time
 from typing import ClassVar, Dict, List
 from unittest.mock import patch
 
 import numpy as np
-import orjson
 import pytest
 from pymilvus.client import entity_helper
 from pymilvus.client.entity_helper import (
@@ -1245,7 +1245,12 @@ class TestLogicalTypeRowInsertPaths:
                 "2026-05-18T10:00:00Z",
             ),
             (DataType.VARCHAR, "varchar", "string_data", "varchar"),
-            (DataType.JSON, {"ok": True}, "json_data", orjson.dumps({"ok": True})),
+            (
+                DataType.JSON,
+                {"ok": True},
+                "json_data",
+                json.dumps({"ok": True}, ensure_ascii=False, separators=(",", ":")).encode(),
+            ),
             (DataType.GEOMETRY, "POINT(1 2)", "geometry_wkt_data", "POINT(1 2)"),
         ],
         ids=[

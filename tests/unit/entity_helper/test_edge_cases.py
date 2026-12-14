@@ -377,8 +377,8 @@ class TestEntityHelperCoverage:
             entity_helper.convert_to_json({1: "v"})
 
         # non-string key in parsed json string
-        # Mock orjson.loads to return a dict with non-string keys from a string input
-        with mock.patch("pymilvus.client.entity_helper.orjson.loads", return_value={1: "v"}):
+        # Mock json.loads to return a dict with non-string keys from a string input
+        with mock.patch("pymilvus.client.entity_helper.json.loads", return_value={1: "v"}):
             with pytest.raises(DataNotMatchException, match="Invalid JSON string"):
                 entity_helper.convert_to_json('{"1": "v"}')
 
