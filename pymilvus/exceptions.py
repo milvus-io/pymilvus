@@ -10,7 +10,9 @@
 # or implied. See the License for the specific language governing permissions and limitations under
 # the License.
 
+from collections.abc import Mapping
 from enum import IntEnum
+from typing import Dict, Optional
 
 from .grpc_gen import common_pb2
 
@@ -33,14 +35,16 @@ class MilvusException(Exception):
         *,
         is_input_error: bool = False,
         retriable: bool = False,
+        extra_info: Optional[Dict[str, str]] = None,
     ) -> None:
         super().__init__()
         self._code = code
         self._message = message
         # for compatibility, remove it after 2.4.0
         self._compatible_code = compatible_code
-        self._is_input_error = is_input_error
-        self._retriable = retriable
+        self._is_input_error = is_input_error is True
+        self._retriable = retriable is True
+        self._extra_info = dict(extra_info) if isinstance(extra_info, Mapping) else {}
 
     @property
     def code(self):
@@ -62,23 +66,48 @@ class MilvusException(Exception):
         caller's responsibility to fix; the server never retries or fails it
         over to another replica, and forces it non-retriable.
         """
-        return self._is_input_error
+        return getattr(self, "_is_input_error", False)
 
     @property
     def retriable(self) -> bool:
         """Whether blindly retrying the same request may succeed."""
-        return self._retriable
+        return getattr(self, "_retriable", False)
+
+    @property
+    def extra_info(self) -> Dict[str, str]:
+        """Structured key-value metadata attached by the server Status."""
+        return dict(getattr(self, "_extra_info", {}))
+
+    @property
+    def retry_after_ms(self) -> Optional[int]:
+        """Server-recommended retry backoff in milliseconds, if provided."""
+        raw = getattr(self, "_extra_info", {}).get("retry_after_ms")
+        if raw is None:
+            return None
+        try:
+            value = int(raw)
+        except (TypeError, ValueError):
+            return None
+        return value if value >= 0 else None
+
+    @property
+    def retry_reason(self) -> str:
+        """Machine-readable retry reason from server Status.extra_info, if any."""
+        return getattr(self, "_extra_info", {}).get("retry_reason", "")
 
     @classmethod
     def from_status(cls, status: common_pb2.Status) -> "MilvusException":
-        """Build an exception from a server Status, carrying its error code and
-        the (is_input_error, retriable) classification."""
+        """Build an exception from a server Status, carrying its error code,
+        the (is_input_error, retriable) classification, and extra_info."""
+        raw_extra = getattr(status, "extra_info", None)
+        extra_info = dict(raw_extra) if isinstance(raw_extra, Mapping) else {}
         return cls(
             status.code,
             status.reason,
             status.error_code,
-            is_input_error=status.extra_info.get("is_input_error") == "true",
-            retriable=status.retriable,
+            is_input_error=extra_info.get("is_input_error") == "true",
+            retriable=getattr(status, "retriable", False) is True,
+            extra_info=extra_info,
         )
 
     def __str__(self) -> str:
