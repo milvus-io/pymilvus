@@ -1,5 +1,7 @@
 """Tests for data operation Prepare methods (insert, upsert, delete)."""
 
+import datetime
+import enum
 import json
 
 import numpy as np
@@ -255,6 +257,44 @@ class TestRowInsertParam:
             enable_dynamic=True,
         )
         assert req.num_rows == 1
+
+    def test_insert_date_time_and_enum_in_json_and_dynamic_field(self):
+        """Test date/time and Enum values in JSON and dynamic fields serialize to JSON."""
+
+        class Color(enum.Enum):
+            RED = "red"
+
+        schema = CollectionSchema(
+            [
+                FieldSchema("pk", DataType.INT64, is_primary=True),
+                FieldSchema("vector", DataType.FLOAT_VECTOR, dim=4),
+                FieldSchema("meta", DataType.JSON),
+            ],
+            enable_dynamic_field=True,
+        )
+        rows = [
+            {
+                "pk": 1,
+                "vector": [1.0, 2.0, 3.0, 4.0],
+                "meta": {"created": datetime.datetime(2026, 12, 16, 9, 30), "color": Color.RED},
+                "day": datetime.date(2026, 12, 16),
+            },
+        ]
+        req = Prepare.row_insert_param(
+            "test_coll",
+            rows,
+            "",
+            fields_info=make_fields_info(schema),
+            enable_dynamic=True,
+        )
+        fields = {field.field_name: field for field in req.fields_data}
+        assert json.loads(fields["meta"].scalars.json_data.data[0]) == {
+            "created": "2026-12-16T09:30:00",
+            "color": "red",
+        }
+        assert json.loads(fields[DYNAMIC_FIELD_NAME].scalars.json_data.data[0]) == {
+            "day": "2026-12-16"
+        }
 
     def test_insert_missing_required_field(self):
         """Test insert with missing required field."""
