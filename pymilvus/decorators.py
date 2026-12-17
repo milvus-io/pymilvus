@@ -6,7 +6,7 @@ import logging
 import time
 import traceback
 import warnings
-from typing import Any, Callable, Optional, Set
+from typing import Any, Callable, Optional, Set, TypeVar, cast
 
 import grpc
 
@@ -305,14 +305,17 @@ IGNORE_RETRY_CODES = (
 )
 
 
+_F = TypeVar("_F", bound=Callable[..., Any])
+
+
 def retry_on_rpc_failure(
     *,
     retry_times: int = 75,
     initial_back_off: float = 0.01,
     max_back_off: float = 3,
     back_off_multiplier: int = 3,
-):
-    def wrapper(func: Any):
+) -> Callable[[_F], _F]:
+    def wrapper(func: Callable):
         if inspect.iscoroutinefunction(func):
 
             @functools.wraps(func)
@@ -488,7 +491,7 @@ def retry_on_rpc_failure(
 
         return handler
 
-    return wrapper
+    return cast("Callable[[_F], _F]", wrapper)
 
 
 def _log_rpc_error(inner_name: str, label: str, msg: str, start_ts: float):
@@ -501,7 +504,7 @@ def _log_rpc_error(inner_name: str, label: str, msg: str, start_ts: float):
     )
 
 
-def error_handler(func_name: str = ""):
+def error_handler(func_name: str = "") -> Callable[[_F], _F]:
     def wrapper(func: Callable):
         if inspect.iscoroutinefunction(func):
             inner_name = func_name or func.__name__
@@ -568,7 +571,7 @@ def error_handler(func_name: str = ""):
 
         return handler
 
-    return wrapper
+    return cast("Callable[[_F], _F]", wrapper)
 
 
 def tracing_request():

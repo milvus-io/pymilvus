@@ -14,6 +14,7 @@ from pymilvus import (
     FunctionType,
     PyMilvusDeprecationWarning,
     SearchAggregation,
+    SearchRequest,
     SegmentState,
     StructFieldSchema,
     TopHits,
@@ -1227,6 +1228,65 @@ class TestMilvusClientSearchOps:
             client.search("col", data=[[0.1, 0.2]])
             handler.search.assert_called_once()
 
+    @pytest.mark.parametrize("use_session", [True, False])
+    def test_typed_search_forwards_call_options(self, mc, use_session):
+        client, handler = mc
+        caller = client.session("pinned") if use_session else client
+        req = SearchRequest("col", ids=1, db_name="archive")
+        result = caller.search(
+            req,
+            timeout=2.5,
+            cluster_id="call",
+            retry_times=2,
+            retry_on_rate_limit=False,
+            client_request_id="cid",
+            rls_principal="alice",
+            skip_rls=False,
+            future_option="new",
+        )
+        assert result is handler.search_with_request.return_value
+        handler.search_with_request.assert_called_once_with(
+            req,
+            timeout=2.5,
+            context=ANY,
+            cluster_id="pinned" if use_session else "call",
+            retry_times=2,
+            retry_on_rate_limit=False,
+            client_request_id="cid",
+            rls_principal="alice",
+            skip_rls=False,
+            future_option="new",
+        )
+        md = dict(handler.search_with_request.call_args.kwargs["context"].to_grpc_metadata())
+        assert md["client-request-id"] == "cid"
+        handler.search.assert_not_called()
+
+    def test_legacy_search_all_positional_and_keyword_calls(self, mc):
+        client, handler = mc
+        client.search("col", [[1.0]], "id>0", 3, ["a"], {}, 1.25, ["p"], "vec")
+        opts = handler.search.call_args.kwargs
+        assert opts["expression"] == "id>0" and opts["timeout"] == 1.25
+        assert opts["limit"] == 3 and opts["partition_names"] == ["p"]
+        client.search(collection_name="col", data=[[1.0]], filter_params={"id": 2})
+        assert handler.search.call_args.kwargs["expr_params"] == {"id": 2}
+        handler.search_with_request.assert_not_called()
+
+    def test_execute_dql_delegates(self, mc):
+        client, handler = mc
+        handler.execute_dql.return_value = []
+        req = SearchRequest("col", ids=1)
+        result = client.execute_dql([req], max_concurrency=2, timeout=1.5, client_request_id="cid")
+        assert result == []
+        handler.execute_dql.assert_called_once_with(
+            [req],
+            max_concurrency=2,
+            timeout=1.5,
+            context=ANY,
+            client_request_id="cid",
+        )
+        md = dict(handler.execute_dql.call_args.kwargs["context"].to_grpc_metadata())
+        assert md["client-request-id"] == "cid"
+
     def test_cluster_id_not_forwarded_to_handler_on_create(self):
         handler = _make_handler()
         with patch("pymilvus.client.grpc_handler.GrpcHandler", return_value=handler) as mock_cls:
@@ -1347,6 +1407,7 @@ class TestMilvusClientSession:
         "method_name,args,kwargs",
         [
             ("search", ("col",), {"data": [[0.1, 0.2]]}),
+            ("execute_dql", ([],), {"max_concurrency": 2, "timeout": 1.5}),
             ("hybrid_search", ("col", [], MagicMock()), {"limit": 10}),
             ("query", ("col",), {"filter": "id > 0"}),
             ("query_iterator", ("col",), {"filter": "id > 0", "batch_size": 10}),
