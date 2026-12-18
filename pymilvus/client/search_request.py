@@ -97,7 +97,7 @@ class SearchRequest(DQLRequest[SearchResult]):
     time_fields: Optional[Any] = None
     schema: Optional[dict] = None
 
-    def __init__(  # noqa: PLR0913 - closed, keyword-only search options on Python 3.9
+    def __init__(  # noqa: PLR0913 - closed, keyword-only search options
         self,
         collection_name: str,
         *,
@@ -132,7 +132,7 @@ class SearchRequest(DQLRequest[SearchResult]):
         consistency_level: Optional[Union[int, str]] = None,
         schema: Optional[dict] = None,
     ) -> None:
-        # Python 3.9 dataclasses lack kw_only. Bind the explicit parameters verbatim.
+        # Bind the explicit parameters verbatim onto the frozen dataclass fields.
         values = locals()
         for field in fields(SearchRequest):
             object.__setattr__(self, field.name, values[field.name])
