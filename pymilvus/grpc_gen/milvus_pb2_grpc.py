@@ -781,6 +781,11 @@ class MilvusServiceStub(object):
                 request_serializer=milvus__pb2.ListRefreshExternalCollectionJobsRequest.SerializeToString,
                 response_deserializer=milvus__pb2.ListRefreshExternalCollectionJobsResponse.FromString,
                 _registered_method=True)
+        self.ExecuteDQL = channel.unary_unary(
+                '/milvus.proto.milvus.MilvusService/ExecuteDQL',
+                request_serializer=milvus__pb2.ExecuteDQLRequest.SerializeToString,
+                response_deserializer=milvus__pb2.ExecuteDQLResponse.FromString,
+                _registered_method=True)
 
 
 class MilvusServiceServicer(object):
@@ -1725,6 +1730,13 @@ class MilvusServiceServicer(object):
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
 
+    def ExecuteDQL(self, request, context):
+        """Execute one or more read-only DQL operations in a single RPC.
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
 
 def add_MilvusServiceServicer_to_server(servicer, server):
     rpc_method_handlers = {
@@ -2472,6 +2484,11 @@ def add_MilvusServiceServicer_to_server(servicer, server):
                     servicer.ListRefreshExternalCollectionJobs,
                     request_deserializer=milvus__pb2.ListRefreshExternalCollectionJobsRequest.FromString,
                     response_serializer=milvus__pb2.ListRefreshExternalCollectionJobsResponse.SerializeToString,
+            ),
+            'ExecuteDQL': grpc.unary_unary_rpc_method_handler(
+                    servicer.ExecuteDQL,
+                    request_deserializer=milvus__pb2.ExecuteDQLRequest.FromString,
+                    response_serializer=milvus__pb2.ExecuteDQLResponse.SerializeToString,
             ),
     }
     generic_handler = grpc.method_handlers_generic_handler(
@@ -6497,6 +6514,33 @@ class MilvusService(object):
             '/milvus.proto.milvus.MilvusService/ListRefreshExternalCollectionJobs',
             milvus__pb2.ListRefreshExternalCollectionJobsRequest.SerializeToString,
             milvus__pb2.ListRefreshExternalCollectionJobsResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def ExecuteDQL(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/milvus.proto.milvus.MilvusService/ExecuteDQL',
+            milvus__pb2.ExecuteDQLRequest.SerializeToString,
+            milvus__pb2.ExecuteDQLResponse.FromString,
             options,
             channel_credentials,
             insecure,

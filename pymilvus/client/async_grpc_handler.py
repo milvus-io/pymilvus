@@ -5,7 +5,7 @@ import logging
 import socket
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple, Union
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple, TypeVar, Union
 from urllib import parse
 
 import grpc
@@ -14,6 +14,7 @@ from grpc._cython import cygrpc
 from pymilvus.client.call_context import CallContext, _api_level_md
 from pymilvus.client.types import GrantInfo, ResourceGroupConfig
 from pymilvus.decorators import (
+    error_handler,
     ignore_unimplemented,
     retry_on_rpc_failure,
     retry_on_schema_mismatch,
@@ -43,8 +44,21 @@ from .check import (
     is_legal_port,
 )
 from .constants import ITERATOR_SESSION_TS_FIELD
+from .dql import (
+    DQLRequest,
+    DQLResult,
+    prepare_execute_dql_batch,
+    unpack_execute_dql_response,
+)
 from .embedding_list import EmbeddingList
 from .prepare import Prepare
+from .search_request import (
+    SearchRequest,
+    flatten_embedding_list,
+    needs_search_schema,
+    prepare_search_request,
+    warn_search_aggregation_limit,
+)
 from .search_result import SearchResult
 from .types import (
     AnalyzeResult,
@@ -78,6 +92,7 @@ from .utils import (
     replicate_checkpoint_to_dict,
 )
 
+T = TypeVar("T")
 logger = logging.getLogger(__name__)
 
 
@@ -1031,6 +1046,83 @@ class AsyncGrpcHandler:
         return SearchResult(response.results, round_decimal, status=response.status)
 
     @retry_on_rpc_failure()
+    async def _send_execute_dql_rpc(
+        self,
+        request: milvus_types.ExecuteDQLRequest,
+        context: Optional[CallContext] = None,
+        **kwargs,
+    ) -> milvus_types.ExecuteDQLResponse:
+        response = await self._async_stub.ExecuteDQL(
+            request,
+            metadata=_api_level_md(context),
+        )
+        if response is not None:
+            check_status(response.status)
+        return response
+
+    @error_handler(func_name="execute_dql")
+    async def execute_dql(
+        self,
+        reqs: Sequence[DQLRequest[T]],
+        *,
+        max_concurrency: int = 0,
+        timeout: Optional[float] = None,
+        context: Optional[CallContext] = None,
+        **kwargs,
+    ) -> List[DQLResult[T]]:
+        batch = prepare_execute_dql_batch(
+            reqs,
+            max_concurrency=max_concurrency,
+            timeout=timeout,
+            context=context,
+            batch_kwargs=kwargs,
+        )
+
+        local_schemas: Dict[Tuple[str, str], dict] = {}
+        for schema_key, item_context in batch.schema_targets.items():
+            local_schemas[schema_key], _ = await self._get_schema(
+                schema_key[1],
+                timeout=None,
+                context=item_context,
+                **kwargs,
+            )
+
+        request = batch.to_proto(local_schemas, self.server_address, kwargs)
+        response = await self._send_execute_dql_rpc(request, context=context, **kwargs)
+        return unpack_execute_dql_response(response, batch.reqs)
+
+    @retry_on_rpc_failure()
+    async def search_with_request(
+        self,
+        request: SearchRequest,
+        *,
+        timeout: Optional[float] = None,
+        context: Optional[CallContext] = None,
+        **kwargs,
+    ) -> SearchResult:
+        item_context, needs_schema = prepare_search_request(
+            request, timeout=timeout, context=context, call_kwargs=kwargs
+        )
+        schema = None
+        if needs_schema:
+            schema, _ = await self._get_schema(
+                request.collection_name, timeout=timeout, context=item_context, **kwargs
+            )
+        proto = request._to_proto(
+            schema=schema,
+            server_address=self.server_address,
+            context=item_context,
+            call_kwargs=kwargs,
+        )
+        return await self._execute_search(
+            proto,
+            timeout=timeout,
+            context=item_context,
+            round_decimal=request.round_decimal,
+            **kwargs,
+        )
+
+    @retry_on_rpc_failure()
     async def search(
         self,
         collection_name: str,
@@ -1053,12 +1145,7 @@ class AsyncGrpcHandler:
         if isinstance(ids, (int, str)):
             ids = [ids]
         check_id_and_data(ids, data)
-        if kwargs.get("search_aggregation") is not None:
-            logger.warning(
-                "search_aggregation is set; search limit=%s is ignored and bucket count comes from SearchAggregation.size",
-                limit,
-            )
-
+        warn_search_aggregation_limit(kwargs.get("search_aggregation"), limit)
         check_pass_param(
             limit=limit,
             round_decimal=round_decimal,
@@ -1068,22 +1155,12 @@ class AsyncGrpcHandler:
             guarantee_timestamp=kwargs.get("guarantee_timestamp"),
             timeout=timeout,
         )
-
-        # Convert EmbeddingList to flat array if present
-        if isinstance(data, list) and len(data) > 0 and isinstance(data[0], EmbeddingList):
-            data = [emb_list.to_flat_array() for emb_list in data]
-            kwargs["is_embedding_list"] = True
-
+        data = flatten_embedding_list(data, kwargs)
         use_default_consistency = ts_utils.construct_guarantee_ts(
             collection_name, kwargs, self.server_address, (context.get_db_name() if context else "")
         )
 
-        if (
-            not kwargs.get("schema")
-            and data is not None
-            and len(data) > 0
-            and isinstance(data[0], bytes)
-        ):
+        if needs_search_schema(data, anns_field, kwargs.get("schema")):
             schema_dict, _ = await self._get_schema(
                 collection_name, timeout=timeout, context=context, **kwargs
             )
