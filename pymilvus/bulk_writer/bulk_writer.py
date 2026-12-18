@@ -157,14 +157,14 @@ class BulkWriter:
 
     def _verify_varchar(self, x: object, field: FieldSchema):
         max_len = field.params["max_length"]
-        validator = TYPE_VALIDATOR[DataType.VARCHAR.name]
-        if not validator(x, max_len):
+        byte_length = len(x.encode("utf-8")) if isinstance(x, str) else None
+        if byte_length is None or byte_length > max_len:
             self._throw(
                 f"Illegal varchar value for field '{field.name}',"
-                f" length exceeds {max_len} or type mismatch"
+                f" length exceeds {max_len} UTF-8 bytes or type mismatch"
             )
 
-        return len(x)
+        return byte_length
 
     def _verify_text(self, x: object, field: FieldSchema):
         # TEXT type has no max_length limit
