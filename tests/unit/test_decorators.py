@@ -848,6 +848,41 @@ class TestAsyncRetryTimeout:
         assert call_count == 1
 
     @pytest.mark.asyncio
+    async def test_async_timeout_keeps_last_rpc_error(self):
+        mock_self = MockSelfForTracing()
+
+        @retry_on_rpc_failure(initial_back_off=0.01, max_back_off=0.01)
+        async def unavailable_func(self_arg, timeout=None):
+            raise MockUnavailableError
+
+        with pytest.raises(MilvusException) as exc_info:
+            await unavailable_func(mock_self, timeout=0.2)
+
+        assert exc_info.value.code == grpc.StatusCode.UNAVAILABLE
+        assert "UNAVAILABLE" in exc_info.value.message
+        assert exc_info.value.message.count("Retry timeout") == 1
+
+    @pytest.mark.asyncio
+    async def test_async_timeout_on_blocked_retry_keeps_last_rpc_error(self):
+        mock_self = MockSelfForTracing()
+        call_count = 0
+
+        @retry_on_rpc_failure(initial_back_off=0.01, max_back_off=0.01)
+        async def func(self_arg, timeout=None):
+            nonlocal call_count
+            call_count += 1
+            if call_count == 1:
+                raise MockUnavailableError
+            await asyncio.sleep(60)
+
+        with pytest.raises(MilvusException) as exc_info:
+            await func(mock_self, timeout=0.2)
+
+        assert call_count == 2
+        assert exc_info.value.code == grpc.StatusCode.UNAVAILABLE
+        assert "UNAVAILABLE" in exc_info.value.message
+
+    @pytest.mark.asyncio
     async def test_async_timeout_not_affected_when_no_timeout(self):
         mock_self = MockSelfForTracing()
         call_count = 0
