@@ -9,7 +9,9 @@ from typing import TYPE_CHECKING, Any, Callable, Mapping, Protocol
 
 from pymilvus.client.constants import (
     BATCH_SIZE,
+    BOUNDED_TS,
     COLLECTION_ID,
+    EVENTUALLY_TS,
     FIELDS,
     GUARANTEE_TIMESTAMP,
     INT64_MAX,
@@ -25,10 +27,13 @@ from pymilvus.client.constants import (
     REDUCE_STOP_FOR_BEST,
     UNLIMITED,
 )
-from pymilvus.client.types import DataType
+from pymilvus.client.types import DataType, get_consistency_level
 from pymilvus.client.utils import mkts_from_datetime
 from pymilvus.exceptions import MilvusException, ParamError
+from pymilvus.grpc_gen import common_pb2
 from pymilvus.grpc_gen import milvus_pb2 as milvus_types
+
+ConsistencyLevel = common_pb2.ConsistencyLevel
 
 if TYPE_CHECKING:
     from pymilvus.client.call_context import CallContext
@@ -307,7 +312,27 @@ class QueryIterator:
         if self._session_ts <= 0:
             log.warning("failed to get mvccTs from milvus server, use client-side ts instead")
             self._session_ts = fall_back_to_latest_session_ts()
-        self._query_options[GUARANTEE_TIMESTAMP] = self._session_ts
+        self._query_options[GUARANTEE_TIMESTAMP] = self.__guarantee_ts_for_pages()
+
+    def __guarantee_ts_for_pages(self) -> int:
+        # Strong/Session consistency (and the default, unspecified case) pin the
+        # exact timestamp observed by the setup query, so every page reads a
+        # single consistent snapshot even if the collection is written to while
+        # iterating. An explicit Bounded/Eventually consistency_level already
+        # tells Milvus the caller accepts a looser, possibly-drifting view
+        # across separate reads, so pages can use the same sentinel
+        # guarantee_timestamp a plain query() with that consistency_level would
+        # use, instead of pinning an exact past timestamp -- avoiding the wait
+        # for the query node's service time to catch up to that instant.
+        requested = self._query_options.get("consistency_level")
+        if requested is None:
+            return self._session_ts
+        level = get_consistency_level(requested)
+        if level == ConsistencyLevel.Bounded:
+            return BOUNDED_TS
+        if level == ConsistencyLevel.Eventually:
+            return EVENTUALLY_TS
+        return self._session_ts
 
     def __set_up_ts_cp(self):
         self._buffer_cursor_lines_number = 0
@@ -447,6 +472,15 @@ class QueryIterator:
         if self._has_element_cursor():
             params[QUERY_ITER_LAST_PK] = self._next_id
             params[QUERY_ITER_LAST_ELEMENT_OFFSET] = self._next_element_offset
+        if params.get(GUARANTEE_TIMESTAMP) in (BOUNDED_TS, EVENTUALLY_TS):
+            # The server's iterator mode always waits for its service time to
+            # reach guarantee_timestamp exactly, which defeats the sentinel
+            # Bounded/Eventually values (see __guarantee_ts_for_pages): it
+            # would wait as if those small sentinels were real, near-epoch
+            # timestamps. Pagination itself is enforced client-side via the
+            # pk cursor appended to the filter expression, so iterator mode
+            # is not needed for these pages to stay correctly paginated.
+            params.pop(ITERATOR_FIELD, None)
         return params
 
     def _has_element_cursor(self) -> bool:
