@@ -13,7 +13,7 @@ name="pymilvus"
 authors = [
   {name='PyMilvus Team', email="pymilvus@zilliz.com"},
 ]
-requires-python = '>=3.9'
+requires-python = '>=3.10'
 description = "Python SDK for Milvus"
 readme = "README.md"
 keywords = ["milvus", "vector database", "sdk", "similarity search"]
@@ -30,7 +30,6 @@ dependencies=[
 
 classifiers=[
     "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.9",
     "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
@@ -78,8 +77,6 @@ bloom_filter = [
 
 milvus_lite = [
     "milvus-lite>=2.4.0;sys_platform!='win32'",
-    # milvus-lite 2.5.1 uses pkg_resources on Python 3.9; setuptools 82 removed it.
-    "setuptools<82;python_version<'3.10'",
 ]
 
 [dependency-groups]
@@ -123,8 +120,8 @@ release = [
 ]
 
 [tool.uv.dependency-groups]
-codegen = { requires-python = ">=3.9,<3.14" }
-release = { requires-python = ">=3.9" }
+codegen = { requires-python = ">=3.10,<3.14" }
+release = { requires-python = ">=3.10" }
 
 [tool.hatch.version]
 source = "code"
