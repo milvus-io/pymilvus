@@ -128,6 +128,60 @@ class TestTsUtils:
             True,
             id="iterator-keeps-ts",
         ),
+        pytest.param(
+            {"iterator": "True", "consistency_level": "Strong"},
+            "ep1",
+            {"iterator": "True", "consistency_level": ConsistencyLevel.Strong},
+            False,
+            id="iterator-strong",
+        ),
+        pytest.param(
+            {"iterator": "True", "consistency_level": "Bounded"},
+            "ep1",
+            {"iterator": "True", "consistency_level": ConsistencyLevel.Bounded},
+            False,
+            id="iterator-bounded-no-sentinel-ts",
+        ),
+        pytest.param(
+            {"iterator": "True", "consistency_level": "Eventually"},
+            "ep1",
+            {"iterator": "True", "consistency_level": ConsistencyLevel.Eventually},
+            False,
+            id="iterator-eventually-no-sentinel-ts",
+        ),
+        pytest.param(
+            {"iterator": "True", "consistency_level": "Session"},
+            "ep1",
+            {"iterator": "True", "consistency_level": ConsistencyLevel.Session},
+            False,
+            id="iterator-session-no-cached-ts",
+        ),
+        pytest.param(
+            {"iterator": "True", "consistency_level": "Strong", "guarantee_timestamp": 17},
+            "ep1",
+            {
+                "iterator": "True",
+                "consistency_level": ConsistencyLevel.Strong,
+                "guarantee_timestamp": 17,
+            },
+            False,
+            id="iterator-strong-keeps-pinned-ts",
+        ),
+        pytest.param(
+            {
+                "iterator": "True",
+                "consistency_level": ConsistencyLevel.Bounded,
+                "guarantee_timestamp": 17,
+            },
+            "ep1",
+            {
+                "iterator": "True",
+                "consistency_level": ConsistencyLevel.Bounded,
+                "guarantee_timestamp": 17,
+            },
+            False,
+            id="iterator-bounded-keeps-pinned-ts",
+        ),
         pytest.param({}, "ep1", {"guarantee_timestamp": 2000}, True, id="default-cached"),
         pytest.param({}, "ep2", {"guarantee_timestamp": 1}, True, id="default-other-endpoint"),
         pytest.param(
@@ -220,6 +274,10 @@ def test_construct_guarantee_ts(kwargs, endpoint, expected, use_default):
 
 
 @pytest.mark.parametrize("level", ["invalid", 999, 1.5], ids=["name", "enum", "type"])
-def test_construct_guarantee_ts_rejects_invalid_consistency(level):
+@pytest.mark.parametrize("iterator", [False, True], ids=["request", "iterator"])
+def test_construct_guarantee_ts_rejects_invalid_consistency(level, iterator):
+    request_args = {"consistency_level": level}
+    if iterator:
+        request_args["iterator"] = "True"
     with pytest.raises(InvalidConsistencyLevel, match="invalid consistency level"):
-        ts_utils.construct_guarantee_ts("coll1", {"consistency_level": level}, "ep1", "db1")
+        ts_utils.construct_guarantee_ts("coll1", request_args, "ep1", "db1")
