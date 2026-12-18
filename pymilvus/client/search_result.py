@@ -346,7 +346,11 @@ class SearchResult(list):
         elif res.ids.HasField("str_id"):
             all_pks = res.ids.str_id.data
 
-        if isinstance(round_decimal, int) and round_decimal > 0:
+        if (
+            isinstance(round_decimal, int)
+            and not isinstance(round_decimal, bool)
+            and round_decimal >= 0
+        ):
             all_scores = [round(x, round_decimal) for x in res.scores]
         else:
             all_scores = res.scores
