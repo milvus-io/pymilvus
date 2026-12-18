@@ -1352,9 +1352,11 @@ class TestMilvusClientSession:
             ("query_iterator", ("col",), {"filter": "id > 0", "batch_size": 10}),
             ("search_iterator", ("col", [[0.1, 0.2]]), {"batch_size": 10}),
             ("get", ("col", [1, 2]), {"output_fields": ["id"]}),
+            ("load_collection", ("col",), {"timeout": 30}),
+            ("get_load_state", ("col",), {"partition_name": "p1", "timeout": 30}),
         ],
     )
-    def test_dql_methods_delegate_to_parent_with_cluster_id(self, method_name, args, kwargs):
+    def test_methods_delegate_to_parent_with_cluster_id(self, method_name, args, kwargs):
         parent = MagicMock()
         expected = MagicMock()
         parent_method = getattr(parent, method_name)
@@ -1377,6 +1379,10 @@ class TestMilvusClientSession:
 
         with pytest.raises(MilvusException, match="session is closed"):
             session.query("col", filter="id > 0")
+        with pytest.raises(MilvusException, match="session is closed"):
+            session.load_collection("col")
+        with pytest.raises(MilvusException, match="session is closed"):
+            session.get_load_state("col")
 
 
 class TestMilvusClientDeleteBranches:
