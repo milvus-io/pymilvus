@@ -862,3 +862,69 @@ class TestAsyncRetryTimeout:
             await failing_func(mock_self)
 
         assert call_count == 3  # initial + 2 retries
+
+
+class _RecoveryFailingHandler:
+    """A handler whose connection recovery fails, like a reconnect to a dead proxy."""
+
+    def __init__(self):
+        self.recovery_attempts = 0
+
+    def _on_rpc_error(self, error):
+        self.recovery_attempts += 1
+        raise MilvusException(ErrorCode.UNEXPECTED_ERROR, "connection recovery failed")
+
+
+def test_retry_continues_when_connection_recovery_fails():
+    handler = _RecoveryFailingHandler()
+    attempts = 0
+
+    @retry_on_rpc_failure(
+        retry_times=3, initial_back_off=0.001, max_back_off=0.001, back_off_multiplier=1
+    )
+    def test_api(self):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise MockUnavailableError
+        return "ok"
+
+    assert test_api(handler) == "ok"
+    assert attempts == 2
+    assert handler.recovery_attempts == 1
+
+
+@pytest.mark.asyncio
+async def test_async_retry_continues_when_connection_recovery_fails():
+    handler = _RecoveryFailingHandler()
+    attempts = 0
+
+    @retry_on_rpc_failure(
+        retry_times=3, initial_back_off=0.001, max_back_off=0.001, back_off_multiplier=1
+    )
+    async def test_api(self):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise MockUnavailableError
+        return "ok"
+
+    assert await test_api(handler) == "ok"
+    assert attempts == 2
+    assert handler.recovery_attempts == 1
+
+
+def test_retry_reports_the_rpc_error_when_recovery_keeps_failing():
+    handler = _RecoveryFailingHandler()
+
+    @retry_on_rpc_failure(
+        retry_times=1, initial_back_off=0.001, max_back_off=0.001, back_off_multiplier=1
+    )
+    def test_api(self):
+        raise MockUnavailableError
+
+    with pytest.raises(MilvusException) as exc_info:
+        test_api(handler)
+
+    assert exc_info.value.code == grpc.StatusCode.UNAVAILABLE
+    assert handler.recovery_attempts == 2
