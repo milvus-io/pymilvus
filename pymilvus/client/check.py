@@ -149,7 +149,7 @@ def is_legal_ids(ids: Any) -> bool:
                 return False
         return True
 
-    return True
+    return False
 
 
 def is_legal_nprobe(nprobe: Any) -> bool:
