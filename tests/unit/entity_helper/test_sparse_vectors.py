@@ -1,3 +1,5 @@
+import datetime
+import enum
 import json
 import struct
 from typing import Dict, List
@@ -302,6 +304,55 @@ class TestEntityHelperSparse:
             "scalar_arr": None,
             "tup": [1.5, None],
         }
+
+    def test_convert_to_json_date_time_and_enum(self):
+        """Test date/time values become ISO 8601 strings and Enum members their value"""
+
+        class Color(enum.Enum):
+            RED = "red"
+
+        class Level(enum.IntEnum):
+            HIGH = 3
+
+        class Ratio(enum.Enum):
+            HALF = np.float32(0.5)
+            UNKNOWN = float("nan")
+
+        tz = datetime.timezone(datetime.timedelta(hours=3))
+        obj = {
+            "dt": datetime.datetime(2026, 12, 16, 9, 30, 5),
+            "dt_us": datetime.datetime(2026, 12, 16, 9, 30, 5, 123456),
+            "dt_utc": datetime.datetime(2026, 12, 16, 9, 30, tzinfo=datetime.timezone.utc),
+            "dt_tz": datetime.datetime(2026, 12, 16, 9, 30, tzinfo=tz),
+            "d": datetime.date(2026, 12, 16),
+            "t": datetime.time(9, 30, 5, 250),
+            "color": Color.RED,
+            "level": Level.HIGH,
+            "ratio": [Ratio.HALF, Ratio.UNKNOWN],
+            "nested": [{"when": datetime.date(2020, 1, 2), "tags": (Color.RED,)}],
+        }
+        result = entity_helper.convert_to_json(obj)
+        assert json.loads(result) == {
+            "dt": "2026-12-16T09:30:05",
+            "dt_us": "2026-12-16T09:30:05.123456",
+            "dt_utc": "2026-12-16T09:30:00+00:00",
+            "dt_tz": "2026-12-16T09:30:00+03:00",
+            "d": "2026-12-16",
+            "t": "09:30:05.000250",
+            "color": "red",
+            "level": 3,
+            "ratio": [0.5, None],
+            "nested": [{"when": "2020-01-02", "tags": ["red"]}],
+        }
+
+    def test_convert_to_json_top_level_date_and_enum(self):
+        """Test a bare date or Enum member is serialized as a JSON value"""
+
+        class Color(enum.Enum):
+            RED = "red"
+
+        assert entity_helper.convert_to_json(datetime.date(2026, 1, 2)) == b'"2026-01-02"'
+        assert entity_helper.convert_to_json(Color.RED) == b'"red"'
 
     def test_pack_field_value_to_field_data(self):
         """Test packing field values into field data protobuf"""

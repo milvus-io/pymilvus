@@ -1,8 +1,10 @@
+import datetime
 import itertools
 import json
 import math
 import struct
 from collections.abc import Sized
+from enum import Enum
 from typing import Any, Dict, Iterable, List, Optional
 
 import numpy as np
@@ -230,8 +232,10 @@ def _reject_json_constant(value: str) -> None:
 def convert_to_json(obj: object):
     def preprocess_numpy_types(obj: Any):
         """
-        Convert numpy types to Python native types using iterative approach
-        to avoid recursion limit for deeply nested structures.
+        Convert numpy, Enum and date/time values to JSON-native Python types
+        using an iterative approach to avoid recursion limit for deeply nested
+        structures. Enum members become their value and date, time and datetime
+        values become ISO 8601 strings.
         """
         # Use a stack to process nested structures iteratively
         # Each entry: (value, parent_container, key_or_index)
@@ -249,8 +253,12 @@ def convert_to_json(obj: object):
         while stack:
             current, parent, key_or_idx = stack.pop()
 
-            # Handle numpy and non-finite float types
-            if isinstance(current, np.ndarray):
+            # Handle Enum, date/time, numpy and non-finite float types
+            if isinstance(current, Enum):
+                stack.append((current.value, parent, key_or_idx))
+            elif isinstance(current, (datetime.date, datetime.time)):
+                assign_to_parent(current.isoformat())
+            elif isinstance(current, np.ndarray):
                 stack.append((current.tolist(), parent, key_or_idx))
             elif isinstance(current, np.integer):
                 assign_to_parent(int(current))
