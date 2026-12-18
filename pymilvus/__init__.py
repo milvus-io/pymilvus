@@ -20,6 +20,7 @@ from .client import __version__
 from .client.abstract import AnnSearchRequest, RRFRanker, WeightedRanker
 from .client.asynch import SearchFuture
 from .client.bloom_filter import BloomFilterBuilder, build_bloom_filter
+from .client.dql import DQLRequest, DQLResult
 from .client.field_ops import FieldOp, FieldOpType
 from .client.prepare import Prepare
 from .client.roaring_filter import RoaringBitmapBuilder, build_roaring_bitmap
@@ -29,6 +30,7 @@ from .client.search_aggregation import (
     SearchAggregation,
     TopHits,
 )
+from .client.search_request import SearchRequest
 from .client.search_result import Hit, Hits, SearchResult
 from .client.types import (
     BulkInsertState,
@@ -111,6 +113,8 @@ __all__ = [
     "CompactionTaskState",
     "CompactionType",
     "Connections",
+    "DQLRequest",
+    "DQLResult",
     "DataType",
     "DefaultConfig",
     "ExceptionsMessage",
@@ -142,6 +146,7 @@ __all__ = [
     "Role",
     "SearchAggregation",
     "SearchFuture",
+    "SearchRequest",
     "SearchResult",
     "SegmentState",
     "SemanticHighlighter",
