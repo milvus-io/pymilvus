@@ -226,6 +226,37 @@ class TestSearchResult:
         assert first_hit["entity"] == {}
 
     @pytest.mark.parametrize(
+        "round_decimal,expected",
+        [
+            (0, [1.0, 3.0]),
+            (2, [1.23, 2.79]),
+        ],
+    )
+    def test_search_result_round_decimal(self, round_decimal, expected):
+        result = schema_pb2.SearchResultData(
+            num_queries=1,
+            top_k=2,
+            scores=[1.23456, 2.78901],
+            ids=schema_pb2.IDs(int_id=schema_pb2.LongArray(data=[1, 2])),
+            topks=[2],
+        )
+        r = SearchResult(result, round_decimal=round_decimal)
+        assert r[0].distances == expected
+        assert all(isinstance(d, float) for d in r[0].distances)
+
+    @pytest.mark.parametrize("round_decimal", [None, -1, True, False])
+    def test_search_result_round_decimal_no_rounding(self, round_decimal):
+        result = schema_pb2.SearchResultData(
+            num_queries=1,
+            top_k=2,
+            scores=[1.23456, 2.78901],
+            ids=schema_pb2.IDs(int_id=schema_pb2.LongArray(data=[1, 2])),
+            topks=[2],
+        )
+        r = SearchResult(result, round_decimal=round_decimal)
+        assert list(r[0].distances) == list(result.scores)
+
+    @pytest.mark.parametrize(
         "pk",
         [
             schema_pb2.IDs(int_id=schema_pb2.LongArray(data=list(range(6)))),
