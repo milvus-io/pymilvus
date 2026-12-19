@@ -50,6 +50,7 @@ from pymilvus.orm.constants import FIELDS, METRIC_TYPE, TYPE, UNLIMITED
 from pymilvus.orm.schema import FieldSchema, StructFieldSchema
 from pymilvus.orm.types import DataType
 
+from ._utils import report_incomplete_collection
 from .base import BaseMilvusClient
 from .check import validate_param
 from .index import IndexParam, IndexParams, extract_bound_index_param
@@ -208,8 +209,9 @@ class MilvusClient(BaseMilvusClient):
 
         index_params = IndexParams()
         index_params.add_index(vector_field_name, index_type="AUTOINDEX", metric_type=metric_type)
-        self.create_index(collection_name, index_params, timeout=timeout)
-        self.load_collection(collection_name, timeout=timeout)
+        with report_incomplete_collection(collection_name):
+            self.create_index(collection_name, index_params, timeout=timeout)
+            self.load_collection(collection_name, timeout=timeout)
 
     def create_index(
         self,
@@ -1202,8 +1204,9 @@ class MilvusClient(BaseMilvusClient):
         )
 
         if index_params:
-            self.create_index(collection_name, index_params, timeout=timeout)
-            self.load_collection(collection_name, timeout=timeout)
+            with report_incomplete_collection(collection_name):
+                self.create_index(collection_name, index_params, timeout=timeout)
+                self.load_collection(collection_name, timeout=timeout)
 
     def _get_connection(self):
         """Return the handler for this client."""
