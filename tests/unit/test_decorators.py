@@ -97,14 +97,6 @@ class MockUnimplementedError(grpc.RpcError):
         return "Method not implemented"
 
 
-class MockFutureTimeoutError(grpc.FutureTimeoutError):
-    def code(self):
-        return grpc.StatusCode.DEADLINE_EXCEEDED
-
-    def details(self):
-        return "Future timed out"
-
-
 class TestDecorators:
     def mock_failure(self, code: grpc.StatusCode):
         if code in IGNORE_RETRY_CODES:
@@ -802,18 +794,81 @@ class TestErrorHandlerEdgeCases:
         log_message = mock_logger.error.call_args[0][0]
         assert "my_function_name" in log_message
 
+    @pytest.mark.parametrize("exc_args", [(), ("future timed out",)], ids=["empty", "message"])
     @patch("pymilvus.decorators.LOGGER")
-    def test_error_handler_grpc_future_timeout_error(self, mock_logger):
+    def test_error_handler_grpc_future_timeout_error(self, mock_logger, exc_args):
+        timeout = grpc.FutureTimeoutError(*exc_args)
+
         @error_handler(func_name="timeout_func")
         def func_that_times_out():
-            raise MockFutureTimeoutError
+            raise timeout
 
-        with pytest.raises(grpc.FutureTimeoutError):
+        with pytest.raises(grpc.FutureTimeoutError) as exc_info:
             func_that_times_out()
 
+        assert exc_info.value is timeout
         assert mock_logger.error.called
-        log_message = mock_logger.error.call_args[0][0]
-        assert "gRPC timeout" in log_message.lower() or "grpc Timeout" in log_message
+        summary = mock_logger.error.call_args[0][0].split("\nTraceback:")[0]
+        assert "grpc Timeout" in summary
+        assert "timeout_func" in summary
+        assert "FutureTimeoutError" in summary
+        for arg in exc_args:
+            assert arg in summary
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("exc_args", [(), ("future timed out",)], ids=["empty", "message"])
+    @patch("pymilvus.decorators.LOGGER")
+    async def test_async_error_handler_grpc_future_timeout_error(self, mock_logger, exc_args):
+        timeout = grpc.FutureTimeoutError(*exc_args)
+
+        @error_handler(func_name="async_timeout_func")
+        async def func_that_times_out():
+            raise timeout
+
+        with pytest.raises(grpc.FutureTimeoutError) as exc_info:
+            await func_that_times_out()
+
+        assert exc_info.value is timeout
+        assert mock_logger.error.called
+        summary = mock_logger.error.call_args[0][0].split("\nTraceback:")[0]
+        assert "grpc Timeout" in summary
+        assert "async_timeout_func" in summary
+        assert "FutureTimeoutError" in summary
+        for arg in exc_args:
+            assert arg in summary
+
+    @patch("pymilvus.decorators.LOGGER")
+    def test_error_handler_grpc_future_timeout_error_logging_disabled(self, mock_logger):
+        mock_logger.isEnabledFor.return_value = False
+        timeout = grpc.FutureTimeoutError()
+
+        @error_handler(func_name="timeout_func")
+        def func_that_times_out():
+            raise timeout
+
+        with pytest.raises(grpc.FutureTimeoutError) as exc_info:
+            func_that_times_out()
+
+        assert exc_info.value is timeout
+        mock_logger.error.assert_not_called()
+
+    @pytest.mark.asyncio
+    @patch("pymilvus.decorators.LOGGER")
+    async def test_async_error_handler_grpc_future_timeout_error_logging_disabled(
+        self, mock_logger
+    ):
+        mock_logger.isEnabledFor.return_value = False
+        timeout = grpc.FutureTimeoutError()
+
+        @error_handler(func_name="async_timeout_func")
+        async def func_that_times_out():
+            raise timeout
+
+        with pytest.raises(grpc.FutureTimeoutError) as exc_info:
+            await func_that_times_out()
+
+        assert exc_info.value is timeout
+        mock_logger.error.assert_not_called()
 
     @patch("pymilvus.decorators.LOGGER")
     def test_error_handler_successful_function_no_logging(self, mock_logger):
