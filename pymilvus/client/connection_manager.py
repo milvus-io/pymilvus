@@ -28,6 +28,7 @@ from pymilvus.client.global_topology import (
     TopologyRefresher,
     fetch_topology,
 )
+from pymilvus.client.utils import redact_uri
 from pymilvus.exceptions import ConnectionConfigException, MilvusException
 
 logger = logging.getLogger(__name__)
@@ -71,6 +72,14 @@ class ConnectionConfig:
     token: str = ""
     db_name: str = ""
     handler_kwargs: Tuple = ()
+
+    def __repr__(self) -> str:
+        # Keep the token and any credentials in the URI out of logs and tracebacks.
+        return (
+            f"{self.__class__.__name__}(uri={redact_uri(self.uri)!r}, "
+            f"address={self.address!r}, token={'***' if self.token else ''!r}, "
+            f"db_name={self.db_name!r})"
+        )
 
     def get_handler_kwargs(self) -> Dict[str, Any]:
         """Return handler_kwargs as a dict."""
@@ -199,7 +208,7 @@ class ConnectionConfig:
         if parsed.scheme.lower() not in valid_schemes:
             all_schemes = "[unix, " + ", ".join(valid_schemes) + "]"
             raise ConnectionConfigException(
-                message=f"uri: {uri} is illegal, needs start with {all_schemes} "
+                message=f"uri: {redact_uri(uri)} is illegal, needs start with {all_schemes} "
                 f"or a local file endswith [.db]"
             )
 

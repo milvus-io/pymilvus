@@ -305,6 +305,32 @@ class TestConnectionConfig:
         with pytest.raises(ConnectionConfigException, match="is illegal"):
             ConnectionConfig.from_uri("ftp://host:19530")
 
+    @pytest.mark.parametrize(
+        "uri",
+        [
+            "grpc://root:s3cret@host:19530",
+            "root:s3cret@host:19530",
+            "ftp://root:p@s3cret@host:19530/db",
+        ],
+    )
+    def test_invalid_scheme_error_hides_credentials(self, uri):
+        """The illegal-URI error must not echo the password from the URI."""
+        with pytest.raises(ConnectionConfigException, match="is illegal") as excinfo:
+            ConnectionConfig.from_uri(uri)
+        assert "s3cret" not in str(excinfo.value)
+        assert "***@host:19530" in str(excinfo.value)
+
+    def test_repr_hides_token_and_uri_credentials(self):
+        """repr() of a config must not expose the token or URI credentials."""
+        config = ConnectionConfig.from_uri("https://root:s3cret@host:19530")
+        assert config.token == "root:s3cret"
+        text = repr(config)
+        assert "s3cret" not in text
+        assert "https://***@host:19530" in text
+        assert "host:19530" in text
+
+        assert "token=''" in repr(ConnectionConfig.from_uri("http://localhost:19530"))
+
     def test_local_db_skips_scheme_check(self):
         """Test that .db files skip scheme validation and go through milvus-lite."""
         mock_manager = Mock()

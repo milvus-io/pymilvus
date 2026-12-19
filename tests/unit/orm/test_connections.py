@@ -509,6 +509,14 @@ class TestConnectMilvusLite:
             connections.connect("lite_test", uri="/tmp/data.txt")
         assert "illegal" in excinfo.value.message.lower()
 
+    def test_illegal_uri_error_hides_credentials(self):
+        """The illegal-URI error must not echo the password from the URI."""
+        with pytest.raises(MilvusException) as excinfo:
+            connections.connect("lite_test", uri="root:s3cret@localhost:19530")
+        assert "illegal" in excinfo.value.message.lower()
+        assert "s3cret" not in excinfo.value.message
+        assert "***@localhost:19530" in excinfo.value.message
+
     def test_parent_dir_not_exist_raises(self):
         """URI ending with .db but parent dir doesn't exist should raise."""
         with pytest.raises(MilvusException) as excinfo:
