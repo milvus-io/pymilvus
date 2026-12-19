@@ -63,6 +63,7 @@ from pymilvus.orm.collection import CollectionSchema, Function, FunctionScore, H
 from pymilvus.orm.schema import FieldSchema, StructFieldSchema
 from pymilvus.orm.types import DataType
 
+from ._utils import report_incomplete_collection
 from .async_optimize_task import AsyncOptimizeTask
 from .base import BaseMilvusClient
 from .check import validate_param
@@ -247,8 +248,9 @@ class AsyncMilvusClient(BaseMilvusClient):
 
         index_params = IndexParams()
         index_params.add_index(vector_field_name, index_type="AUTOINDEX", metric_type=metric_type)
-        await self.create_index(collection_name, index_params, timeout=timeout)
-        await self.load_collection(collection_name, timeout=timeout)
+        with report_incomplete_collection(collection_name):
+            await self.create_index(collection_name, index_params, timeout=timeout)
+            await self.load_collection(collection_name, timeout=timeout)
 
     async def _create_collection_with_schema(
         self,
@@ -272,8 +274,9 @@ class AsyncMilvusClient(BaseMilvusClient):
         )
 
         if index_params:
-            await self.create_index(collection_name, index_params, timeout=timeout)
-            await self.load_collection(collection_name, timeout=timeout)
+            with report_incomplete_collection(collection_name):
+                await self.create_index(collection_name, index_params, timeout=timeout)
+                await self.load_collection(collection_name, timeout=timeout)
 
     async def drop_collection(
         self, collection_name: str, timeout: Optional[float] = None, **kwargs
