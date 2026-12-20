@@ -8,10 +8,14 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import numpy as np
 import pytest
-from pymilvus import DataType
+import scipy.sparse as sp
+from pymilvus import DataType, RRFRanker
 from pymilvus.client.abstract import AnnSearchRequest
 from pymilvus.client.async_grpc_handler import AsyncGrpcHandler
 from pymilvus.client.grpc_handler import GrpcHandler
+from pymilvus.client.utils import sparse_parse_single_row
+from pymilvus.grpc_gen import common_pb2
+from scipy.sparse import csr_matrix
 
 MOCK_SCHEMA = {
     "fields": [
@@ -423,3 +427,85 @@ class TestAsyncGrpcHandlerHybridSearchNumpyArray:
         )
 
         handler._get_schema.assert_not_called()
+
+
+@pytest.mark.parametrize("sparse_format", ["csr", "csc", "coo"])
+@pytest.mark.parametrize("as_array", [False, True])
+@pytest.mark.parametrize("include_bytes", [False, True])
+@pytest.mark.parametrize("cached_schema", [False, True])
+@pytest.mark.asyncio
+async def test_hybrid_search_scipy_sparse(sparse_format, as_array, include_bytes, cached_schema):
+    """Sparse recalls survive schema detection and retain their coordinates."""
+
+    factory = getattr(sp, sparse_format + ("_array" if as_array else "_matrix"))
+    data = factory(np.array([[0.0, 1.5, 0.0], [2.5, 0.0, 0.0]], dtype=np.float32))
+    reqs = [AnnSearchRequest(data=data, anns_field="sparse", param={"metric_type": "IP"}, limit=2)]
+    if include_bytes:
+        reqs.append(
+            AnnSearchRequest(
+                data=[b"\x00\x3c", b"\x00\x40"],
+                anns_field="vec",
+                param={"metric_type": "L2"},
+                limit=2,
+            )
+        )
+
+    for is_async in (False, True):
+        handler = _make_async_grpc_handler() if is_async else _make_grpc_handler()
+        module = "async_grpc_handler" if is_async else "grpc_handler"
+        kwargs = {"schema": MOCK_SCHEMA} if cached_schema else {}
+        with patch("pymilvus.client." + module + ".ts_utils") as mock_ts:
+            mock_ts.construct_guarantee_ts.return_value = True
+            result = handler.hybrid_search(
+                collection_name="test_col",
+                reqs=reqs,
+                rerank=RRFRanker(),
+                limit=2,
+                **kwargs,
+            )
+            if is_async:
+                await result
+
+        if include_bytes and not cached_schema:
+            handler._get_schema.assert_called_once()
+        else:
+            handler._get_schema.assert_not_called()
+        request = handler._execute_hybrid_search.call_args.args[0]
+        assert len(request.requests) == len(reqs)
+        sparse_request = request.requests[0]
+        assert sparse_request.nq == 2
+        group = common_pb2.PlaceholderGroup.FromString(sparse_request.placeholder_group)
+        placeholder = group.placeholders[0]
+        assert placeholder.type == common_pb2.SparseFloatVector
+        assert [sparse_parse_single_row(row) for row in placeholder.values] == [
+            {1: 1.5},
+            {0: 2.5},
+        ]
+        if include_bytes:
+            group = common_pb2.PlaceholderGroup.FromString(request.requests[1].placeholder_group)
+            assert group.placeholders[0].type == common_pb2.Float16Vector
+            assert list(group.placeholders[0].values) == [b"\x00\x3c", b"\x00\x40"]
+
+
+@pytest.mark.parametrize("is_async", [False, True])
+@pytest.mark.asyncio
+async def test_hybrid_search_zero_sparse_vector(is_async):
+    """An all-zero sparse query still represents one query vector."""
+
+    handler = _make_async_grpc_handler() if is_async else _make_grpc_handler()
+    module = "async_grpc_handler" if is_async else "grpc_handler"
+    request = AnnSearchRequest(
+        data=csr_matrix((1, 8), dtype=np.float32),
+        anns_field="sparse",
+        param={"metric_type": "IP"},
+        limit=2,
+    )
+    with patch("pymilvus.client." + module + ".ts_utils"):
+        result = handler.hybrid_search("test_col", [request], RRFRanker(), 2)
+        if is_async:
+            await result
+    handler._get_schema.assert_not_called()
+    recall = handler._execute_hybrid_search.call_args.args[0].requests[0]
+    assert recall.nq == 1
+    placeholder = common_pb2.PlaceholderGroup.FromString(recall.placeholder_group)
+    assert list(placeholder.placeholders[0].values) == [b""]
