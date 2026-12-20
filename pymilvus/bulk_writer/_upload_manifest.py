@@ -1,4 +1,7 @@
-"""Request-local upload planning with bounded memory and an automatic SQLite spill."""
+"""Request-local upload planning with bounded memory and an automatic SQLite spill.
+
+Zilliz Cloud only.
+"""
 
 from __future__ import annotations
 

@@ -141,18 +141,20 @@ def bulk_import(
              A sub-list contains a single JSON or Parquet file, or a set of Numpy files.
         api_key (str): API key to authenticate your requests
 
-        cluster_id (str): id of a milvus instance(cloud)
-        project_id (str): id of a project(cloud, for project database)
-        region_id (str): id of a region(cloud, for project database)
-        object_url (str): The object URL of the object to import(cloud), use `object_urls` instead.
-        object_urls (list of list of str): The object urls that contain the data to import.
-             A sub-list contains a single object url
-        access_key (str): access key to access the object storage(cloud)
-        secret_key (str): secret key to access the object storage(cloud)
-        token (str): access token to access the object storage(cloud)
+        cluster_id (str): Zilliz Cloud only. ID of a Milvus instance.
+        project_id (str): Zilliz Cloud only. ID of a project, for project databases.
+        region_id (str): Zilliz Cloud only. ID of a region, for project databases.
+        object_url (str): Zilliz Cloud only. Deprecated object URL of the object to import;
+             use `object_urls` instead.
+        object_urls (list of list of str): Zilliz Cloud only. Object URLs that contain the
+             data to import. A sub-list contains a single object URL.
+        access_key (str): Zilliz Cloud only. Access key to access the object storage.
+        secret_key (str): Zilliz Cloud only. Secret key to access the object storage.
+        token (str): Zilliz Cloud only. Access token to access the object storage.
 
-        volume_name (str): name of the volume to import(cloud)
-        data_paths (list of list of str): The paths of files that contain the data to import(cloud)
+        volume_name (str): Zilliz Cloud only. Name of the volume to import.
+        data_paths (list of list of str): Zilliz Cloud only. Paths of files that contain
+             the data to import.
         verify (bool, str, optional): Either a boolean, to verify the server's TLS certificate
              or a string, which must be server's certificate path. Defaults to `True`.
         cert (str, tuple, optional): if String, path to ssl client cert file.
@@ -301,9 +303,9 @@ def get_import_progress(
     Args:
         url (str): url of the server
         job_id (str): a job id
-        cluster_id (str): id of a milvus instance(for cloud)
-        project_id (str): id of a project(cloud, for project database)
-        region_id (str): id of a region(cloud, for project database)
+        cluster_id (str): Zilliz Cloud only. ID of a Milvus instance.
+        project_id (str): Zilliz Cloud only. ID of a project, for project databases.
+        region_id (str): Zilliz Cloud only. ID of a region, for project databases.
         api_key (str): API key to authenticate your requests.
         db_name (str): database name, sent via DB-Name header for RBAC
         verify (bool, str, optional): Either a boolean, to verify the server's TLS certificate
@@ -357,9 +359,9 @@ def commit_import(
     Args:
         url (str): url of the server
         job_id (str): a job id
-        cluster_id (str): id of a milvus instance(for cloud)
-        project_id (str): id of a project(cloud, for project database)
-        region_id (str): id of a region(cloud, for project database)
+        cluster_id (str): Zilliz Cloud only. ID of a Milvus instance.
+        project_id (str): Zilliz Cloud only. ID of a project, for project databases.
+        region_id (str): Zilliz Cloud only. ID of a region, for project databases.
         api_key (str): API key to authenticate your requests.
         db_name (str): database name, sent via DB-Name header for RBAC
         verify (bool, str, optional): Either a boolean, to verify the server's TLS certificate
@@ -413,9 +415,9 @@ def abort_import(
     Args:
         url (str): url of the server
         job_id (str): a job id
-        cluster_id (str): id of a milvus instance(for cloud)
-        project_id (str): id of a project(cloud, for project database)
-        region_id (str): id of a region(cloud, for project database)
+        cluster_id (str): Zilliz Cloud only. ID of a Milvus instance.
+        project_id (str): Zilliz Cloud only. ID of a project, for project databases.
+        region_id (str): Zilliz Cloud only. ID of a region, for project databases.
         api_key (str): API key to authenticate your requests.
         db_name (str): database name, sent via DB-Name header for RBAC
         verify (bool, str, optional): Either a boolean, to verify the server's TLS certificate
@@ -471,9 +473,9 @@ def list_import_jobs(
     Args:
         url (str): url of the server
         collection_name (str): name of the target collection
-        cluster_id (str): id of a milvus instance(for cloud)
-        project_id (str): id of a project(cloud, for project database)
-        region_id (str): id of a region(cloud, for project database)
+        cluster_id (str): Zilliz Cloud only. ID of a Milvus instance.
+        project_id (str): Zilliz Cloud only. ID of a project, for project databases.
+        region_id (str): Zilliz Cloud only. ID of a region, for project databases.
         api_key (str): API key to authenticate your requests.
         page_size (int): pagination size
         current_page (int): pagination
