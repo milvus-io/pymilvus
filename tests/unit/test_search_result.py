@@ -1,3 +1,4 @@
+import json
 import logging
 import os
 import random
@@ -6,7 +7,6 @@ from typing import Dict
 from unittest.mock import MagicMock, patch
 
 import numpy as np
-import orjson
 import pytest
 from pymilvus.client import entity_helper
 from pymilvus.client.field_data_extractors import get_field_data
@@ -272,13 +272,13 @@ class TestSearchResult:
             _make_scalar_field(
                 DataType.JSON,
                 "normal_json_field",
-                [orjson.dumps({str(i): i for i in range(3)}) for i in range(6)],
+                [json.dumps({str(i): i for i in range(3)}).encode() for i in range(6)],
                 field_id=111,
             ),
             _make_scalar_field(
                 DataType.JSON,
                 "$meta",
-                [orjson.dumps({str(i * 100): i}) for i in range(6)],
+                [json.dumps({str(i * 100): i}).encode() for i in range(6)],
                 field_id=112,
                 is_dynamic=True,
             ),
@@ -706,7 +706,7 @@ class TestSearchResultExtended:
         )
 
         sr = SearchResult(res_data)
-        with pytest.raises(orjson.JSONDecodeError):
+        with pytest.raises(json.JSONDecodeError):
             _ = sr[0][0].entity  # Trigger materialization
 
     def test_large_result_str(self):
@@ -1216,13 +1216,20 @@ class TestLegacyDetails:
             (DataType.SPARSE_FLOAT_VECTOR, 0, None, [{1: 1.0}, {3: 3.0}, {5: 5.0}]),
         ],
     )
-    def test_nullable_vector_query_offsets(self, dtype, dim, payload, rows):
+    @pytest.mark.parametrize("mask_location", ["field", "vectors", "both"])
+    def test_nullable_vector_query_offsets(self, dtype, dim, payload, rows, mask_location):
         field = _make_vector_field(dtype, "vector", dim, payload)
         if dtype == DataType.SPARSE_FLOAT_VECTOR:
             field.vectors.sparse_float_vector.contents.extend(
                 [struct.pack("If", key, value) for row in rows for key, value in row.items()]
             )
-        field.valid_data.extend([True, False, True, False, True, True])
+        mask = [True, False, True, False, True, True]
+        if mask_location == "vectors":
+            field.vectors.valid_data.extend(mask)
+        else:
+            field.valid_data.extend(mask)
+            if mask_location == "both":
+                field.vectors.valid_data.extend(not valid for valid in mask)
         response = schema_pb2.SearchResultData(
             fields_data=[field],
             num_queries=4,
@@ -1245,6 +1252,36 @@ class TestLegacyDetails:
         materialized = result[0][0]["entity"]["vector"]
         result.materialize()
         assert result[0][0]["entity"]["vector"] is materialized
+
+    def test_byte_vector_payload_is_read_once_across_queries(self):
+        field = _make_vector_field(DataType.INT8_VECTOR, "v", 2, b"abcdef")
+        field.vectors.valid_data.extend([True, False, True, True])
+        response = schema_pb2.SearchResultData(
+            fields_data=[field],
+            num_queries=3,
+            topks=[1, 1, 2],
+            ids=schema_pb2.IDs(int_id=schema_pb2.LongArray(data=[1, 2, 3, 4])),
+            scores=[0.1] * 4,
+        )
+        with patch(
+            "pymilvus.client.field_data_extractors.get_field_data", wraps=get_field_data
+        ) as read:
+            result = SearchResult(response)
+            assert result[1][0]["entity"]["v"] is None
+            read.assert_not_called()
+            assert [hit["entity"]["v"] for hit in result[2]] == [b"cd", b"ef"]
+            assert result[0][0]["entity"]["v"] == b"ab"
+            assert read.call_count == 1
+
+    def test_short_vector_validity_preserves_earlier_hits(self):
+        field = _make_vector_field(DataType.INT8_VECTOR, "v", 2, b"ab")
+        field.vectors.valid_data.extend([False, True])
+        hits = HybridHits(1, 3, [1, 2, 3], [0.1] * 3, [field], [], [], "id")
+
+        with pytest.raises(MilvusException, match="Row validity is shorter than row 2"):
+            hits.materialize()
+        assert hits.get_raw_item(0)["entity"]["v"] == b"ab"
+        assert "v" not in hits.get_raw_item(1)["entity"]
 
     def test_sparse_materialization_error_preserves_progress_and_can_retry(self):
         field = _make_vector_field(DataType.SPARSE_FLOAT_VECTOR, "vector", 0, None)

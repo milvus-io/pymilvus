@@ -10,9 +10,9 @@
 # or implied. See the License for the specific language governing permissions and limitations under
 # the License.
 
+import json
 from typing import Dict, List, Optional, TypeVar, Union
 
-import orjson
 import pandas as pd
 
 from pymilvus.client import utils
@@ -21,7 +21,6 @@ from pymilvus.client.search_result import SearchResult
 from pymilvus.client.types import Replica
 from pymilvus.decorators import deprecated_class
 from pymilvus.exceptions import MilvusException
-from pymilvus.settings import Config
 
 from .mutation import MutationResult
 
@@ -59,13 +58,15 @@ class Partition:
             conn.create_partition(self._collection.name, self.name, context=context, **kwargs)
 
     def __repr__(self) -> str:
-        return orjson.dumps(
+        return json.dumps(
             {
                 "name": self.name,
                 "collection_name": self._collection.name,
                 "description": self.description,
-            }
-        ).decode(Config.EncodeProtocol)
+            },
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
 
     def _get_connection(self, **kwargs):
         return self._collection._get_connection(**kwargs)
