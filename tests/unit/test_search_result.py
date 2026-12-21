@@ -1276,8 +1276,20 @@ class TestLegacyDetails:
     def test_short_vector_validity_preserves_earlier_hits(self):
         field = _make_vector_field(DataType.INT8_VECTOR, "v", 2, b"ab")
         field.vectors.valid_data.extend([False, True])
-        hits = HybridHits(1, 3, [1, 2, 3], [0.1] * 3, [field], [], [], "id")
+        result = SearchResult(
+            schema_pb2.SearchResultData(
+                fields_data=[field],
+                num_queries=3,
+                topks=[1, 2, 1],
+                ids=schema_pb2.IDs(int_id=schema_pb2.LongArray(data=[1, 2, 3, 4])),
+                scores=[0.1] * 4,
+            )
+        )
 
+        # A query starting past the mask must report the missing logical row.
+        with pytest.raises(MilvusException, match="Row validity is shorter than row 3"):
+            result[2].materialize()
+        hits = result[1]
         with pytest.raises(MilvusException, match="Row validity is shorter than row 2"):
             hits.materialize()
         assert hits.get_raw_item(0)["entity"]["v"] == b"ab"

@@ -72,7 +72,7 @@ class HybridHits(list):
         self.lazy_field_data = []
         self.has_materialized = False
         self.start = start
-        self._vector_decoders = vector_decoders if vector_decoders is not None else {}
+        self._vector_decoders = vector_decoders
 
         offsets = all_offsets[start:end] if all_offsets else None
 
@@ -133,6 +133,14 @@ class HybridHits(list):
         self.materialize()
         return super().__iter__()
 
+    def _vector_decoder(self, column: int, field_data: schema_pb2.FieldData):
+        decoders = self._vector_decoders
+        if decoders is None:
+            return field_data_extractors.VectorFieldDecoder(field_data)
+        if column not in decoders:
+            decoders[column] = field_data_extractors.VectorFieldDecoder(field_data)
+        return decoders[column]
+
     def materialize(self):
         if not self.has_materialized:
             n = len(self)
@@ -140,11 +148,9 @@ class HybridHits(list):
                 field_name = field_data.field_name
 
                 if is_vector_type(field_data.type):
-                    if column not in self._vector_decoders:
-                        self._vector_decoders[column] = field_data_extractors.VectorFieldDecoder(
-                            field_data
-                        )
-                    values = self._vector_decoders[column].iter_range(self.start, self.start + n)
+                    values = self._vector_decoder(column, field_data).iter_range(
+                        self.start, self.start + n
+                    )
                     for i, value in enumerate(values):
                         self.get_raw_item(i)["entity"][field_name] = value
                 elif field_data.type == DataType._ARRAY_OF_VECTOR:
@@ -347,7 +353,11 @@ class SearchResult(list):
 
         data = []
         nq_thres = 0
-        vector_decoders = {}
+        # Only nonempty queries can reuse a payload. Skipped empty queries must
+        # not keep a buffer alive after the other queries have been read.
+        vector_decoders = None
+        if len(res.topks) > 1 and sum(k > 0 for k in res.topks) > 1:
+            vector_decoders = {}
 
         for topk in res.topks:
             start, end = nq_thres, nq_thres + topk
@@ -362,7 +372,7 @@ class SearchResult(list):
                     res.highlight_results,
                     _pk_name,
                     all_offsets,
-                    vector_decoders=vector_decoders,
+                    vector_decoders=vector_decoders if topk else None,
                 )
             )
 
