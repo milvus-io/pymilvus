@@ -1,8 +1,7 @@
 import abc
+import json
 import logging
 from typing import Any, Dict, List, Optional, Union
-
-import orjson
 
 from pymilvus.exceptions import DataTypeNotMatchException, ExceptionsMessage, ParamError
 from pymilvus.function_chain import FunctionChain
@@ -34,6 +33,8 @@ class FieldSchema:
         self.is_partition_key = False
         self.is_dynamic = False
         self.nullable = False
+        self.element_nullable = False
+        self.type_schema = None
         self.default_value = None
         self.is_function_output = False
         self.external_field = ""
@@ -57,13 +58,16 @@ class FieldSchema:
             self.default_value = None
         self.is_dynamic = raw.is_dynamic
         self.nullable = raw.nullable
+        self.element_nullable = raw.element_nullable
+        if raw.HasField("type_schema"):
+            self.type_schema = utils.type_schema_to_dict(raw.type_schema)
         self.is_function_output = raw.is_function_output
         self.external_field = raw.external_field
 
         for type_param in raw.type_params:
             if type_param.key == "params":
                 try:
-                    self.params[type_param.key] = orjson.loads(type_param.value)
+                    self.params[type_param.key] = json.loads(type_param.value)
                 except Exception as e:
                     logger.error(
                         f"FieldSchema::__pack::65::Failed to load JSON type_param.value: {e}, original data: {type_param.value}"
@@ -95,7 +99,7 @@ class FieldSchema:
         for index_param in raw.index_params:
             if index_param.key == "params":
                 try:
-                    index_dict[index_param.key] = orjson.loads(index_param.value)
+                    index_dict[index_param.key] = json.loads(index_param.value)
                 except Exception as e:
                     logger.error(
                         f"FieldSchema::__pack::92::Failed to load JSON index_param.value: {e}, original data: {index_param.value}"
@@ -132,6 +136,10 @@ class FieldSchema:
             _dict["auto_id"] = True
         if self.nullable:
             _dict["nullable"] = True
+        if self.element_nullable:
+            _dict["element_nullable"] = True
+        if self.type_schema is not None:
+            _dict["type_schema"] = self.type_schema
         if self.is_primary:
             _dict["is_primary"] = self.is_primary
         if self.is_clustering_key:
@@ -160,6 +168,7 @@ class StructArrayFieldSchema:
         self.field_id = raw.fieldID
         self.description = raw.description
         self.nullable = raw.nullable
+        self.external_field = raw.external_field
         self.fields = [FieldSchema(f) for f in raw.fields]
         for field in self.fields:
             field.name = _strip_struct_sub_field_name(self.name, field.name)
@@ -168,8 +177,8 @@ class StructArrayFieldSchema:
         for kv in raw.type_params:
             key = kv.key if kv.key != "mmap.enabled" else "mmap_enabled"
             try:
-                value = orjson.loads(kv.value)
-            except (orjson.JSONDecodeError, ValueError):
+                value = json.loads(kv.value)
+            except ValueError:
                 value = kv.value
             self.params[key] = value
 
@@ -181,6 +190,8 @@ class StructArrayFieldSchema:
             "type": DataType._ARRAY_OF_STRUCT,
             "fields": [f.dict() for f in self.fields],
         }
+        if self.external_field:
+            result["external_field"] = self.external_field
         if self.nullable:
             result["nullable"] = self.nullable
         if self.params:

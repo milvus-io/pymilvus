@@ -6,8 +6,8 @@ import warnings
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Union
 
 import numpy as np
-import orjson
 
+from pymilvus.decorators import warn_deprecated_namespace
 from pymilvus.exceptions import DataNotMatchException, ExceptionsMessage, ParamError
 from pymilvus.function_chain import FunctionChain, FunctionChainStage
 from pymilvus.grpc_gen import common_pb2 as common_types
@@ -23,7 +23,6 @@ from pymilvus.orm.schema import (
     isVectorDataType,
 )
 from pymilvus.orm.types import infer_dtype_by_scalar_data
-from pymilvus.settings import Config
 
 from . import __version__, blob, check, entity_helper, utils
 from .abstract import BaseRanker
@@ -38,6 +37,7 @@ from .constants import (
     HINTS,
     IS_EMBEDDING_LIST,
     ITER_SEARCH_BATCH_SIZE_KEY,
+    ITER_SEARCH_CURSOR_KEY,
     ITER_SEARCH_ID_KEY,
     ITER_SEARCH_LAST_BOUND_KEY,
     ITER_SEARCH_V2_KEY,
@@ -87,6 +87,17 @@ _STRUCT_FIELD_RE = re.compile(r"^(.+)\[(.+)\]$")
 
 
 class Prepare:
+    @staticmethod
+    def _rls_context(kwargs: Mapping) -> Dict:
+        context = {}
+        for name, expected_type in (("rls_principal", str), ("skip_rls", bool)):
+            if name in kwargs:
+                value = kwargs[name]
+                if not isinstance(value, expected_type):
+                    raise ParamError(message=f"{name} must be a {expected_type.__name__}")
+                context[name] = value
+        return context
+
     @classmethod
     def create_collection_request(
         cls,
@@ -169,6 +180,9 @@ class Prepare:
             )
             raise ParamError(message=msg)
 
+        if fields.enable_namespace:
+            warn_deprecated_namespace("enable_namespace")
+
         schema = schema_types.CollectionSchema(
             name=collection_name,
             autoID=fields.auto_id,
@@ -186,6 +200,7 @@ class Prepare:
                 is_primary_key=f.is_primary,
                 default_value=f.default_value,
                 nullable=f.nullable,
+                element_nullable=f.element_nullable,
                 autoID=f.auto_id,
                 is_partition_key=f.is_partition_key,
                 is_dynamic=f.is_dynamic,
@@ -198,7 +213,7 @@ class Prepare:
                 kv_pair = common_types.KeyValuePair(
                     key=str(k) if k != "mmap_enabled" else "mmap.enabled",
                     value=(
-                        orjson.dumps(v).decode(Config.EncodeProtocol)
+                        json.dumps(v, ensure_ascii=False, separators=(",", ":"))
                         if not isinstance(v, str)
                         else str(v)
                     ),
@@ -229,6 +244,7 @@ class Prepare:
             fields=[],
             description=struct.description,
             nullable=struct.nullable,
+            external_field=struct.external_field,
         )
 
         if struct.params:
@@ -236,7 +252,7 @@ class Prepare:
                 kv_pair = common_types.KeyValuePair(
                     key=str(k) if k != "mmap_enabled" else "mmap.enabled",
                     value=(
-                        orjson.dumps(v).decode(Config.EncodeProtocol)
+                        json.dumps(v, ensure_ascii=False, separators=(",", ":"))
                         if not isinstance(v, str)
                         else str(v)
                     ),
@@ -244,39 +260,91 @@ class Prepare:
                 struct_schema.type_params.append(kv_pair)
 
         for f in struct.fields:
-            if isVectorDataType(f.dtype):
-                actual_dtype = DataType._ARRAY_OF_VECTOR
-                actual_element_type = f.dtype
-            else:
-                actual_dtype = DataType.ARRAY
-                actual_element_type = f.dtype
-
-            field_schema = schema_types.FieldSchema(
-                name=f.name,
-                data_type=actual_dtype,
-                description=f.description,
-                is_primary_key=f.is_primary,
-                default_value=f.default_value,
-                nullable=struct.nullable,
-                autoID=f.auto_id,
-                is_partition_key=f.is_partition_key,
-                is_dynamic=f.is_dynamic,
-                element_type=actual_element_type,
-                is_clustering_key=f.is_clustering_key,
-                is_function_output=f.is_function_output,
+            struct_schema.fields.append(
+                Prepare.get_struct_sub_field_schema(f, struct.nullable, struct.max_capacity)
             )
 
-            field_params = dict(f.params) if f.params else {}
-            field_params["max_capacity"] = struct.max_capacity
-
-            for k, v in field_params.items():
-                kv_pair = common_types.KeyValuePair(
-                    key=str(k) if k != "mmap_enabled" else "mmap.enabled", value=json.dumps(v)
-                )
-                field_schema.type_params.append(kv_pair)
-            struct_schema.fields.append(field_schema)
-
         return struct_schema
+
+    @staticmethod
+    def get_struct_sub_field_schema(
+        field: FieldSchema, row_nullable: bool, max_capacity: Optional[int] = None
+    ) -> schema_types.FieldSchema:
+        validation = StructFieldSchema()
+        validation._fields = [field]
+        validation._check_fields()
+        proto, _, _ = Prepare.get_field_schema(field.to_dict())
+        proto.nullable = row_nullable
+        proto.element_nullable = field.nullable
+        proto.element_type = field.dtype
+        proto.data_type = (
+            DataType._ARRAY_OF_VECTOR if isVectorDataType(field.dtype) else DataType.ARRAY
+        )
+        params = dict(field.params)
+        if "max_capacity" in field._kwargs:
+            params.setdefault("max_capacity", field._kwargs["max_capacity"])
+        if field.dtype == DataType.ARRAY:
+            if "max_capacity" not in params:
+                raise ParamError(
+                    message=f"max_capacity is required for Array sub-field {field.name}"
+                )
+            inner_capacity = params.pop("max_capacity")
+            leaf_params = {}
+            if "max_length" in params:
+                leaf_params["max_length"] = params.pop("max_length")
+            leaf = schema_types.TypeSchema(
+                leaf_type=field.element_type,
+                nullable=field.element_nullable,
+                type_params=Prepare._schema_type_params(leaf_params),
+            )
+            inner = schema_types.TypeSchema(
+                nullable=field.nullable,
+                array_element=leaf,
+                type_params=Prepare._schema_type_params({"max_capacity": inner_capacity}),
+            )
+            proto.type_schema.CopyFrom(
+                schema_types.TypeSchema(nullable=row_nullable, array_element=inner)
+            )
+            if max_capacity is not None:
+                proto.type_schema.type_params.extend(
+                    Prepare._schema_type_params({"max_capacity": max_capacity})
+                )
+        if max_capacity is not None:
+            params["max_capacity"] = max_capacity
+        del proto.type_params[:]
+        proto.type_params.extend(Prepare._schema_type_params(params))
+        return proto
+
+    @staticmethod
+    def _schema_type_params(params: Dict) -> List:
+        return [
+            common_types.KeyValuePair(
+                key="mmap.enabled" if key == "mmap_enabled" else str(key),
+                value=value if isinstance(value, str) else json.dumps(value),
+            )
+            for key, value in params.items()
+        ]
+
+    @staticmethod
+    def struct_field_path(field_name: str) -> Optional[tuple]:
+        if "[" not in field_name and "]" not in field_name:
+            return None
+        match = re.fullmatch(r"([A-Za-z_][A-Za-z_0-9]*)\[([A-Za-z_][A-Za-z_0-9]*)\]", field_name)
+        if match is None:
+            raise ParamError(message=f"Invalid struct sub-field path: {field_name}")
+        return match.groups()
+
+    @staticmethod
+    def prepare_collection_field(
+        field: FieldSchema,
+    ) -> Union[FieldSchema, schema_types.FieldSchema]:
+        if Prepare.struct_field_path(field.name) is None:
+            return field
+        if not field.nullable:
+            raise ParamError(message="Adding a struct sub-field requires nullable=True")
+        # The proto keeps the name s[x]; the server resolves the parent struct
+        # from it and normalizes row nullability.
+        return Prepare.get_struct_sub_field_schema(field, row_nullable=False)
 
     @staticmethod
     def get_field_schema(
@@ -329,6 +397,7 @@ class Prepare:
             is_partition_key=field.get("is_partition_key", False),
             is_clustering_key=field.get("is_clustering_key", False),
             nullable=nullable,
+            element_nullable=field.get("element_nullable", False),
             default_value=field.get("default_value"),
             element_type=field.get("element_type"),
             external_field=field.get("external_field", ""),
@@ -358,6 +427,19 @@ class Prepare:
         if not isinstance(fields, dict):
             raise ParamError(message="Param fields must be a dict")
 
+        if (
+            fields.get("struct_fields")
+            or fields.get("struct_array_fields")
+            or any(
+                CollectionSchema._is_struct_array_field_dict(field)
+                for field in fields.get("fields") or []
+            )
+        ):
+            raise ParamError(
+                message="Struct fields are not supported in a dict schema, "
+                "define them with CollectionSchema and StructFieldSchema"
+            )
+
         all_fields = fields.get("fields")
         if all_fields is None:
             raise ParamError(message="Param fields must contain key 'fields'")
@@ -371,6 +453,8 @@ class Prepare:
         enable_namespace = kwargs.get("enable_namespace", False)
         if "enable_namespace" in fields:
             enable_namespace = fields["enable_namespace"]
+        if enable_namespace:
+            warn_deprecated_namespace("enable_namespace")
 
         schema = schema_types.CollectionSchema(
             name=collection_name,
@@ -442,7 +526,14 @@ class Prepare:
             func_schemas = []
 
             if field_schema is not None:
-                field_schema_proto, _, _ = cls.get_field_schema(field_schema.to_dict())
+                if Prepare.struct_field_path(field_schema.name) is not None and (
+                    func is not None or index_name or index_extra_params
+                ):
+                    raise ParamError(message="Struct sub-field add cannot bind a function or index")
+                if isinstance(field_schema, schema_types.FieldSchema):
+                    field_schema_proto = field_schema
+                else:
+                    field_schema_proto, _, _ = cls.get_field_schema(field_schema.to_dict())
 
                 field_info = milvus_types.AlterCollectionSchemaRequest.FieldInfo(
                     field_schema=field_schema_proto,
@@ -721,7 +812,7 @@ class Prepare:
             raise TypeError(msg)
 
         # Get expected fields for this specific struct
-        expected_fields = {field["name"] for field in struct_info["fields"]}
+        expected_fields = {field["name"]: field for field in struct_info["fields"]}
 
         # Handle empty array - create empty data structures
         if not values:
@@ -749,9 +840,11 @@ class Prepare:
                 continue
 
             if field_info["type"] == DataType.ARRAY:
+                field_data.scalars.array_data.element_type = field_info["element_type"]
                 field_data.scalars.array_data.data.append(convert_to_array([], field_info))
             elif field_info["type"] == DataType._ARRAY_OF_VECTOR:
-                field_data.vectors.vector_array.dim = Prepare._get_dim_value(field_info)
+                field_data.vectors.dim = Prepare._get_dim_value(field_info)
+                field_data.vectors.vector_array.dim = field_data.vectors.dim
                 field_data.vectors.vector_array.element_type = field_info["element_type"]
                 field_data.vectors.vector_array.data.append(
                     convert_to_array_of_vector([], field_info)
@@ -759,7 +852,7 @@ class Prepare:
 
     @staticmethod
     def _validate_and_collect_struct_values(
-        values: List, expected_fields: set, struct_field_name: str = ""
+        values: List, expected_fields: Dict, struct_field_name: str = ""
     ) -> Dict[str, List]:
         """Validate struct items and collect field values."""
         field_values = {field: [] for field in expected_fields}
@@ -772,8 +865,12 @@ class Prepare:
 
             # Validate fields
             actual_fields = set(struct_item.keys())
-            missing_fields = expected_fields - actual_fields
-            extra_fields = actual_fields - expected_fields
+            missing_fields = {
+                name
+                for name, info in expected_fields.items()
+                if name not in actual_fields and not info.get("element_nullable", False)
+            }
+            extra_fields = actual_fields - expected_fields.keys()
 
             if missing_fields:
                 msg = f"{field_prefix}Element at index {idx} missing required fields: {missing_fields}"
@@ -783,9 +880,9 @@ class Prepare:
                 raise ValueError(msg)
 
             # Collect values
-            for field_name in expected_fields:
-                value = struct_item[field_name]
-                if value is None:
+            for field_name, field_info in expected_fields.items():
+                value = struct_item.get(field_name)
+                if value is None and not field_info.get("element_nullable", False):
                     msg = f"{field_prefix}Field '{field_name}' in element at index {idx} cannot be None"
                     raise ValueError(msg)
                 field_values[field_name].append(value)
@@ -802,9 +899,11 @@ class Prepare:
             field_info = struct_field_info[field_name]
 
             if field_info["type"] == DataType.ARRAY:
+                field_data.scalars.array_data.element_type = field_info["element_type"]
                 field_data.scalars.array_data.data.append(convert_to_array(values, field_info))
             elif field_info["type"] == DataType._ARRAY_OF_VECTOR:
-                field_data.vectors.vector_array.dim = Prepare._get_dim_value(field_info)
+                field_data.vectors.dim = Prepare._get_dim_value(field_info)
+                field_data.vectors.vector_array.dim = field_data.vectors.dim
                 field_data.vectors.vector_array.element_type = field_info["element_type"]
                 field_data.vectors.vector_array.data.append(
                     convert_to_array_of_vector(values, field_info)
@@ -887,14 +986,6 @@ class Prepare:
                     normalized_field["name"] = Prepare._strip_struct_sub_field_name(
                         struct_name, field["name"]
                     )
-                    field_type = normalized_field["type"]
-                    if field_type not in {DataType.ARRAY, DataType._ARRAY_OF_VECTOR}:
-                        normalized_field["element_type"] = field_type
-                        normalized_field["type"] = (
-                            DataType._ARRAY_OF_VECTOR
-                            if isVectorDataType(field_type)
-                            else DataType.ARRAY
-                        )
                     params = dict(normalized_field.get("params", {}) or {})
                     if "max_capacity" not in params and "max_capacity" in normalized_struct:
                         params["max_capacity"] = normalized_struct["max_capacity"]
@@ -1078,6 +1169,8 @@ class Prepare:
 
         request.fields_data.extend(fields_data.values())
         request.fields_data.extend(struct_fields_data.values())
+        for field_data in request.fields_data:
+            entity_helper.sync_row_validity(field_data)
 
         expected_num_input_fields = (
             len(input_fields_info) + len(input_struct_field_info) + (1 if enable_dynamic else 0)
@@ -1267,6 +1360,8 @@ class Prepare:
             request.fields_data.extend(
                 struct_fields_data[struct_name] for struct_name in struct_field_names
             )
+        for field_data in request.fields_data:
+            entity_helper.sync_row_validity(field_data)
 
         for field in input_fields_info:
             is_dynamic = False
@@ -1304,9 +1399,13 @@ class Prepare:
         schema_timestamp: int = 0,
         enable_dynamic: bool = False,
         namespace: Optional[str] = None,
+        **kwargs,
     ):
         if not fields_info:
             raise ParamError(message="Missing collection meta to validate entities")
+
+        if namespace is not None:
+            warn_deprecated_namespace("namespace")
 
         # insert_request.hash_keys won't be filled in client.
         p_name = partition_name if isinstance(partition_name, str) else ""
@@ -1316,6 +1415,7 @@ class Prepare:
             num_rows=len(entities),
             schema_timestamp=schema_timestamp,
             namespace=namespace,
+            **cls._rls_context(kwargs),
         )
 
         return cls._parse_row_request(
@@ -1334,6 +1434,7 @@ class Prepare:
         schema_timestamp: int = 0,
         partial_update: bool = False,
         field_ops: FieldOpsInput = None,
+        **kwargs,
     ):
         if not fields_info:
             raise ParamError(message="Missing collection meta to validate entities")
@@ -1343,15 +1444,19 @@ class Prepare:
         ops = normalize_field_ops(field_ops)
         # Non-REPLACE ops imply partial_update semantics; auto-promote so
         # callers do not need to set both kwargs explicitly.
-        effective_partial_update = partial_update or bool(ops)
+        effective_partial_update = (
+            partial_update or bool(ops) or kwargs.get("write_condition") is not None
+        )
         request = milvus_types.UpsertRequest(
             collection_name=collection_name,
             partition_name=p_name,
             num_rows=len(entities),
             schema_timestamp=schema_timestamp,
             partial_update=effective_partial_update,
+            **cls._rls_context(kwargs),
         )
 
+        struct_fields_info = cls._prepare_struct_path_replace(entities, struct_fields_info, ops)
         request = cls._parse_upsert_row_request(
             request,
             fields_info,
@@ -1361,7 +1466,53 @@ class Prepare:
             effective_partial_update,
         )
         cls._apply_field_ops(request, ops)
+        cls._apply_write_condition(request, kwargs.get("write_condition"), fields_info)
         return request
+
+    @staticmethod
+    def _apply_write_condition(
+        request: milvus_types.UpsertRequest, condition: Optional[Dict[str, Any]], fields_info: Any
+    ):
+        if condition is None:
+            return
+        if not isinstance(condition, dict) or set(condition) - {"field", "op", "on_missing"}:
+            raise ParamError(
+                message="write_condition must contain field, op and optional on_missing"
+            )
+        field = condition.get("field")
+        op = condition.get("op")
+        missing = condition.get("on_missing", "insert")
+        if not isinstance(field, str) or not field:
+            raise ParamError(message="write_condition.field must be a nonempty field name")
+        if not isinstance(op, str) or op.lower() not in ("gt", "gte"):
+            raise ParamError(message="write_condition.op must be gt or gte")
+        if not isinstance(missing, str) or missing.lower() not in ("insert", "skip", "error"):
+            raise ParamError(message="write_condition.on_missing must be insert, skip or error")
+        if field not in {info["name"] for info in fields_info}:
+            raise DataNotMatchException(
+                message=f"write_condition field {field!r} is absent from cached schema"
+            )
+        if field not in {data.field_name for data in request.fields_data}:
+            raise ParamError(message="write_condition version column must be supplied")
+        op_value = {"gt": milvus_types.WriteCondition.GT, "gte": milvus_types.WriteCondition.GTE}[
+            op.lower()
+        ]
+        for operation in request.field_ops:
+            if operation.op != schema_types.FieldPartialUpdateOp.REPLACE and (
+                operation.field_name == field or op_value == milvus_types.WriteCondition.GTE
+            ):
+                raise ParamError(message="write_condition is incompatible with field_ops")
+        request.write_condition.CopyFrom(
+            milvus_types.WriteCondition(
+                field=field,
+                op=op_value,
+                on_missing={
+                    "insert": milvus_types.WriteCondition.INSERT_IF_MISSING,
+                    "skip": milvus_types.WriteCondition.SKIP_IF_MISSING,
+                    "error": milvus_types.WriteCondition.ERROR_IF_MISSING,
+                }[missing.lower()],
+            )
+        )
 
     @staticmethod
     def _pre_insert_batch_check(
@@ -1443,9 +1594,9 @@ class Prepare:
                     if pre_field_size not in (0, latest_field_size):
                         raise ParamError(
                             message=(
-                                f"Field data size misaligned for field [{entity.get('name')}] ",
-                                f"got size=[{latest_field_size}] ",
-                                f"alignment size=[{pre_field_size}]",
+                                f"Field data size misaligned for field [{entity.get('name')}] "
+                                f"got size=[{latest_field_size}] "
+                                f"alignment size=[{pre_field_size}]"
                             )
                         )
                     pre_field_size = latest_field_size
@@ -1473,10 +1624,13 @@ class Prepare:
         entities: List,
         partition_name: str,
         fields_info: Any,
+        **kwargs,
     ):
         location = cls._pre_insert_batch_check(entities, fields_info)
         tag = partition_name if isinstance(partition_name, str) else ""
-        request = milvus_types.InsertRequest(collection_name=collection_name, partition_name=tag)
+        request = milvus_types.InsertRequest(
+            collection_name=collection_name, partition_name=tag, **cls._rls_context(kwargs)
+        )
 
         return cls._parse_batch_request(
             request,
@@ -1494,6 +1648,7 @@ class Prepare:
         fields_info: Any,
         partial_update: bool = False,
         field_ops: FieldOpsInput = None,
+        **kwargs,
     ):
         ops = normalize_field_ops(field_ops)
         # Non-REPLACE ops imply partial_update semantics; auto-promote before
@@ -1506,11 +1661,65 @@ class Prepare:
             collection_name=collection_name,
             partition_name=tag,
             partial_update=effective_partial_update,
+            **cls._rls_context(kwargs),
         )
 
         request = cls._parse_batch_request(request, entities, fields_info, location)
         cls._apply_field_ops(request, ops)
         return request
+
+    @staticmethod
+    def _prepare_struct_path_replace(
+        entities: List,
+        struct_fields_info: Optional[List[Dict]],
+        field_ops: Dict[str, schema_types.FieldPartialUpdateOp],
+    ) -> Optional[List[Dict]]:
+        if not struct_fields_info or not field_ops:
+            return struct_fields_info
+        selected_structs = []
+        for struct in struct_fields_info:
+            name = struct["name"]
+            op = field_ops.get(name)
+            if op is None or op.op != schema_types.FieldPartialUpdateOp.PATH_REPLACE:
+                selected_structs.append(struct)
+                continue
+            # Parse only the shape needed to select operand columns. The server
+            # validates the index range and applies the replacement to old rows.
+            match = re.fullmatch(r"\[(?:0|[1-9][0-9]*)\](?:\[([^\[\]\s]+)\])?", op.path)
+            if match is None:
+                raise ParamError(
+                    message=f"PATH_REPLACE on struct {name!r} requires [index] or [index][child]"
+                )
+            child = match.group(1)
+            selected_struct = struct
+            if child is not None:
+                fields = [
+                    field
+                    for field in struct["fields"]
+                    if Prepare._strip_struct_sub_field_name(name, field["name"]) == child
+                ]
+                if not fields:
+                    raise DataNotMatchException(
+                        message=f"PATH_REPLACE child {child!r} not found in {name!r}"
+                    )
+                selected_struct = {**struct, "fields": fields}
+            for entity in entities:
+                if not isinstance(entity, dict):
+                    continue  # The row parser reports invalid entity types.
+                value = entity.get(name)
+                is_array = isinstance(value, list) or (
+                    isinstance(value, np.ndarray) and value.ndim > 0
+                )
+                if not is_array or len(value) != 1:
+                    raise DataNotMatchException(
+                        message=f"PATH_REPLACE requires exactly one element for struct field {name!r} in every row"
+                    )
+                if child is not None and isinstance(value[0], dict) and child not in value[0]:
+                    raise ParamError(
+                        message=f"PATH_REPLACE operand for struct field {name!r} must explicitly contain child {child!r}"
+                    )
+            selected_structs.append(selected_struct)
+        return selected_structs
 
     @staticmethod
     def _apply_field_ops(
@@ -1527,7 +1736,9 @@ class Prepare:
         if not field_ops:
             return
         for field_name, op in field_ops.items():
-            request.field_ops.add(field_name=field_name, op=op.op)
+            entry = request.field_ops.add()
+            entry.CopyFrom(op)
+            entry.field_name = field_name
 
     @classmethod
     def delete_request(
@@ -1550,6 +1761,7 @@ class Prepare:
             expr=filter,
             consistency_level=get_consistency_level(consistency_level),
             expr_template_values=cls.prepare_expression_template(kwargs.get("expr_params", {})),
+            **cls._rls_context(kwargs),
         )
 
     @classmethod
@@ -1747,6 +1959,31 @@ class Prepare:
 
         return [chain.to_proto() for chain in chains]
 
+    @staticmethod
+    def _validate_search_options(
+        param: Mapping,
+        options: Mapping,
+        ranker: Optional[Union[Function, FunctionScore]],
+        function_chains: Optional[Union[FunctionChain, List[FunctionChain]]],
+    ) -> None:
+        """Check protocol conflicts before any schema lookup or search encoding."""
+        if ranker is not None and function_chains:
+            raise ParamError(message="function_chains and ranker cannot be used together")
+        if options.get(SEARCH_AGGREGATION) is not None:
+            if options.get(GROUP_BY_FIELD) is not None:
+                raise ParamError(
+                    message="search_aggregation and group_by_field are mutually exclusive"
+                )
+            if options.get(QUERY_GROUP_BY_FIELDS):
+                raise ParamError(
+                    message="search_aggregation and group_by_fields are mutually exclusive"
+                )
+        for key in ("offset", PAGE_RETAIN_ORDER_FIELD):
+            if key in options and key in param:
+                raise ParamError(message=f"Provide {key} both in kwargs and param, expect just one")
+
+    # When adding a user-facing search option here, also add it to SearchRequest
+    # (pymilvus/client/search_request.py) and forward it in SearchRequest._to_proto().
     @classmethod
     def search_requests_with_expr(
         cls,
@@ -1766,6 +2003,7 @@ class Prepare:
         use_default_consistency: bool = True,
         **kwargs,
     ) -> milvus_types.SearchRequest:
+        cls._validate_search_options(param, kwargs, ranker, function_chains)
         param = dict(param)
         ignore_growing = param.get("ignore_growing", False) or kwargs.get("ignore_growing", False)
         params = param.get("params", {})
@@ -1774,13 +2012,7 @@ class Prepare:
         params = dict(params)
         param["params"] = params  # ensure modifications are visible to get_params()
 
-        if PAGE_RETAIN_ORDER_FIELD in kwargs and PAGE_RETAIN_ORDER_FIELD in param:
-            raise ParamError(
-                message="Provide page_retain_order both in kwargs and param, expect just one"
-            )
-        page_retain_order = kwargs.get(PAGE_RETAIN_ORDER_FIELD) or param.get(
-            PAGE_RETAIN_ORDER_FIELD
-        )
+        page_retain_order = kwargs.get(PAGE_RETAIN_ORDER_FIELD, param.get(PAGE_RETAIN_ORDER_FIELD))
         if page_retain_order is not None:
             if not isinstance(page_retain_order, bool):
                 raise ParamError(
@@ -1795,10 +2027,7 @@ class Prepare:
         }
 
         # parse offset
-        if "offset" in kwargs and "offset" in param:
-            raise ParamError(message="Provide offset both in kwargs and param, expect just one")
-
-        offset = kwargs.get("offset") or param.get("offset")
+        offset = kwargs.get("offset", param.get("offset"))
         if offset is not None:
             if not isinstance(offset, int):
                 raise ParamError(message=f"wrong type for offset, expect int, got {type(offset)}")
@@ -1832,6 +2061,10 @@ class Prepare:
         if search_iter_id is not None:
             search_params[ITER_SEARCH_ID_KEY] = search_iter_id
 
+        search_iter_cursor = kwargs.get(ITER_SEARCH_CURSOR_KEY)
+        if search_iter_cursor:
+            search_params[ITER_SEARCH_CURSOR_KEY] = search_iter_cursor
+
         search_aggregation = kwargs.get(SEARCH_AGGREGATION)
         if search_aggregation is not None and not isinstance(search_aggregation, SearchAggregation):
             raise ParamError(
@@ -1842,8 +2075,6 @@ class Prepare:
             )
 
         group_by_field = kwargs.get(GROUP_BY_FIELD)
-        if search_aggregation is not None and group_by_field is not None:
-            raise ParamError(message="search_aggregation and group_by_field are mutually exclusive")
         if group_by_field is not None:
             search_params[GROUP_BY_FIELD] = group_by_field
 
@@ -1856,10 +2087,6 @@ class Prepare:
             if not isinstance(group_by_fields, list):
                 raise ParamError(message="group_by_fields must be a list")
             if len(group_by_fields) > 0:
-                if search_aggregation is not None:
-                    raise ParamError(
-                        message="search_aggregation and group_by_fields are mutually exclusive"
-                    )
                 search_params[QUERY_GROUP_BY_FIELDS] = ",".join(group_by_fields)
 
         group_size = kwargs.get(GROUP_SIZE)
@@ -1933,6 +2160,10 @@ class Prepare:
         ]
 
         expr_params = kwargs.get("expr_params")
+        namespace = kwargs.get("namespace")
+        if namespace is not None:
+            warn_deprecated_namespace("namespace")
+
         request_kwargs = {
             "collection_name": collection_name,
             "partition_names": partition_names,
@@ -1945,7 +2176,7 @@ class Prepare:
             "expr_template_values": cls.prepare_expression_template(
                 {} if expr_params is None else expr_params
             ),
-            "namespace": kwargs.get("namespace"),
+            "namespace": namespace,
         }
 
         is_embedding_list = kwargs.get(IS_EMBEDDING_LIST, False)
@@ -1971,7 +2202,7 @@ class Prepare:
             err_msg = "Either data or ids must be provided"
             raise ValueError(err_msg)
 
-        request = milvus_types.SearchRequest(**request_kwargs)
+        request = milvus_types.SearchRequest(**request_kwargs, **cls._rls_context(kwargs))
 
         if search_aggregation is not None:
             request.search_aggregation.CopyFrom(search_aggregation.to_proto())
@@ -1992,6 +2223,20 @@ class Prepare:
             request.highlighter.CopyFrom(Prepare.highlighter_schema(highlighter))
 
         return request
+
+    @staticmethod
+    def execute_dql_request(
+        requests: Sequence[milvus_types.DQLRequest],
+        max_concurrency: int = 0,
+        timeout_ms: Optional[int] = None,
+    ) -> milvus_types.ExecuteDQLRequest:
+        req_kwargs: Dict[str, Any] = {
+            "requests": list(requests),
+            "max_concurrency": max_concurrency,
+        }
+        if timeout_ms is not None:
+            req_kwargs["timeout_ms"] = timeout_ms
+        return milvus_types.ExecuteDQLRequest(**req_kwargs)
 
     @staticmethod
     def _build_ids_proto(ids: List[Union[int, np.integer, str]]) -> schema_types.IDs:
@@ -2058,6 +2303,10 @@ class Prepare:
         rerank_param["round_decimal"] = round_decimal
         rerank_param["offset"] = kwargs.get("offset", 0)
 
+        namespace = kwargs.get("namespace")
+        if namespace is not None:
+            warn_deprecated_namespace("namespace")
+
         request = milvus_types.HybridSearchRequest(
             collection_name=collection_name,
             partition_names=partition_names,
@@ -2066,7 +2315,8 @@ class Prepare:
             guarantee_timestamp=kwargs.get("guarantee_timestamp", 0),
             use_default_consistency=use_default_consistency,
             consistency_level=kwargs.get("consistency_level", 0),
-            namespace=kwargs.get("namespace"),
+            namespace=namespace,
+            **cls._rls_context(kwargs),
         )
 
         request.rank_params.extend(
@@ -2281,6 +2531,13 @@ class Prepare:
             priority = kwargs.get("priority")
             req.load_params["load_priority"] = priority
 
+        if "warmup" in kwargs:
+            if kwargs["warmup"] != "sync":
+                raise ParamError(message="load parameter warmup only supports sync")
+            if req.refresh:
+                raise ParamError(message="load parameter warmup cannot be used with refresh")
+            req.load_params["warmup"] = "sync"
+
         return req
 
     @classmethod
@@ -2413,8 +2670,29 @@ class Prepare:
         output_fields: List[str],
         partition_names: List[str],
         use_default_consistency: bool = True,
+        function_chains: Optional[Union[FunctionChain, List[FunctionChain]]] = None,
         **kwargs,
     ):
+        chains = (
+            [function_chains] if isinstance(function_chains, FunctionChain) else function_chains
+        )
+        if chains is None:
+            chains = []
+        if not isinstance(chains, list) or not all(isinstance(c, FunctionChain) for c in chains):
+            raise ParamError(
+                message="function_chains must be a FunctionChain or a list of FunctionChain"
+            )
+        if len(chains) > 1:
+            raise ParamError(message="query supports at most one QUERY_SCAN function chain")
+        for chain in chains:
+            if chain.stage != FunctionChainStage.QUERY_SCAN:
+                raise ParamError(message="query function chains require QUERY_SCAN stage")
+            if not chain.ops:
+                raise ParamError(message="query function chain must contain at least one op")
+        namespace = kwargs.get("namespace")
+        if namespace is not None:
+            warn_deprecated_namespace("namespace")
+
         req = milvus_types.QueryRequest(
             db_name="",
             collection_name=collection_name,
@@ -2425,7 +2703,9 @@ class Prepare:
             use_default_consistency=use_default_consistency,
             consistency_level=kwargs.get("consistency_level", 0),
             expr_template_values=cls.prepare_expression_template(kwargs.get("expr_params", {})),
-            namespace=kwargs.get("namespace"),
+            function_chains=[chain.to_proto() for chain in chains],
+            namespace=namespace,
+            **cls._rls_context(kwargs),
         )
         collection_id = kwargs.get(COLLECTION_ID)
         if collection_id is not None:
@@ -2585,6 +2865,46 @@ class Prepare:
         )
 
     @classmethod
+    def list_running_requests_request(
+        cls,
+        db_name: Optional[str] = None,
+        collection_name: Optional[str] = None,
+        user: Optional[str] = None,
+        min_elapsed_ms: int = 0,
+    ):
+        if isinstance(min_elapsed_ms, bool) or not isinstance(min_elapsed_ms, int):
+            raise ParamError(message=f"min_elapsed_ms value {min_elapsed_ms} is illegal")
+        if min_elapsed_ms < 0:
+            raise ParamError(message=f"min_elapsed_ms value {min_elapsed_ms} is illegal")
+        return milvus_types.ListRunningRequestsRequest(
+            db_name=db_name or "",
+            collection_name=collection_name or "",
+            user=user or "",
+            min_elapsed_ms=min_elapsed_ms,
+        )
+
+    @classmethod
+    def cancel_requests_request(
+        cls,
+        request_ids: Sequence[str],
+        reason: str = "",
+        user: Optional[str] = None,
+    ):
+        if request_ids is None or isinstance(request_ids, (str, bytes)):
+            raise ParamError(message="request_ids must be a list of str")
+        request_ids = list(request_ids)
+        if len(request_ids) == 0:
+            raise ParamError(message="request_ids must not be empty")
+        for request_id in request_ids:
+            if not isinstance(request_id, str) or not request_id:
+                raise ParamError(message=f"request_id value {request_id} is illegal")
+        return milvus_types.CancelRequestsRequest(
+            request_ids=request_ids,
+            reason=reason or "",
+            user=user or "",
+        )
+
+    @classmethod
     def get_replicas(cls, collection_id: int):
         if collection_id is None or not isinstance(collection_id, int):
             raise ParamError(message=f"collection_id value {collection_id} is illegal")
@@ -2609,6 +2929,13 @@ class Prepare:
             if k in ("bucket", "backup", "sep", "nullkey"):
                 kv_pair = common_types.KeyValuePair(key=str(k), value=str(v))
                 req.options.append(kv_pair)
+
+        for key, value in cls._rls_context(kwargs).items():
+            req.options.append(
+                common_types.KeyValuePair(
+                    key=key, value=str(value).lower() if isinstance(value, bool) else value
+                )
+            )
 
         return req
 
@@ -2670,6 +2997,231 @@ class Prepare:
     @classmethod
     def list_usernames_request(cls):
         return milvus_types.ListCredUsersRequest()
+
+    @classmethod
+    def _parse_row_policy_type(cls, policy_type: Union[str, int]):
+        if isinstance(policy_type, bool):
+            raise ParamError(message=f"invalid row policy type {policy_type}")
+        if isinstance(policy_type, int):
+            if policy_type not in (
+                milvus_types.RowPolicyTypePermissive,
+                milvus_types.RowPolicyTypeRestrictive,
+            ):
+                raise ParamError(message=f"invalid row policy type {policy_type}")
+            return policy_type
+
+        if not isinstance(policy_type, str):
+            raise ParamError(message=f"invalid row policy type {policy_type}")
+
+        normalized = policy_type.replace("_", "").replace("-", "").lower()
+        mapping = {
+            "permissive": milvus_types.RowPolicyTypePermissive,
+            "rowpolicytypepermissive": milvus_types.RowPolicyTypePermissive,
+            "restrictive": milvus_types.RowPolicyTypeRestrictive,
+            "rowpolicytyperestrictive": milvus_types.RowPolicyTypeRestrictive,
+        }
+        if normalized not in mapping:
+            raise ParamError(message=f"invalid row policy type {policy_type}")
+        return mapping[normalized]
+
+    @classmethod
+    def _parse_row_policy_action(cls, action: Union[str, int]):
+        if isinstance(action, bool):
+            raise ParamError(message=f"invalid row policy action {action}")
+        if isinstance(action, int):
+            try:
+                milvus_types.RowPolicyAction.Name(action)
+            except ValueError as exc:
+                raise ParamError(message=f"invalid row policy action {action}") from exc
+            return action
+
+        if not isinstance(action, str):
+            raise ParamError(message=f"invalid row policy action {action}")
+
+        normalized = action.replace("_", "").replace("-", "").lower()
+        mapping = {name.lower(): value for name, value in milvus_types.RowPolicyAction.items()}
+        if normalized not in mapping:
+            raise ParamError(message=f"invalid row policy action {action}")
+        return mapping[normalized]
+
+    @classmethod
+    def _parse_row_policy_actions(cls, actions: Union[str, int, List[Union[str, int]]]):
+        if isinstance(actions, (str, int)) and not isinstance(actions, bool):
+            actions = [actions]
+        if not isinstance(actions, list) or len(actions) == 0:
+            raise ParamError(message=f"invalid row policy actions {actions}")
+        return [cls._parse_row_policy_action(action) for action in actions]
+
+    @classmethod
+    def _check_rls_collection(cls, db_name: str, collection_name: str):
+        if not isinstance(db_name, str):
+            raise ParamError(message=f"invalid db_name {db_name}")
+        if not validate_str(collection_name):
+            raise ParamError(message=f"invalid collection_name {collection_name}")
+
+    @classmethod
+    def _encode_rls_tags(cls, tags: Mapping[str, Any]) -> str:
+        if not isinstance(tags, Mapping) or not tags:
+            raise ParamError(message="tags must be a non-empty mapping")
+        for key, value in tags.items():
+            if not isinstance(key, str):
+                raise ParamError(message="tag keys must be strings")
+            values = value if isinstance(value, list) else [value]
+            if any(isinstance(v, bool) or not isinstance(v, (str, int, float)) for v in values):
+                raise ParamError(message="tag values must be strings, numbers, or arrays of them")
+        try:
+            return json.dumps(
+                dict(tags), ensure_ascii=False, allow_nan=False, separators=(",", ":")
+            )
+        except (ValueError, OverflowError) as exc:
+            raise ParamError(message="tag numbers must be finite JSON numbers") from exc
+
+    @classmethod
+    def _check_string_list(cls, name: str, values: Optional[List[str]]):
+        if values is None:
+            return
+        if not isinstance(values, list):
+            raise ParamError(message=f"invalid {name} {values}")
+        for value in values:
+            if not isinstance(value, str):
+                raise ParamError(message=f"invalid {name} {values}")
+
+    @classmethod
+    def create_row_policy_request(
+        cls,
+        db_name: str,
+        collection_name: str,
+        policy_name: str,
+        policy_type: Union[str, int],
+        actions: Union[str, int, List[Union[str, int]]],
+        using_expr: str = "",
+        check_expr: str = "",
+        description: str = "",
+    ):
+        cls._check_rls_collection(db_name, collection_name)
+        if not validate_str(policy_name):
+            raise ParamError(message=f"invalid policy_name {policy_name}")
+        for name, value in {
+            "using_expr": using_expr,
+            "check_expr": check_expr,
+            "description": description,
+        }.items():
+            if not isinstance(value, str):
+                raise ParamError(message=f"invalid {name} {value}")
+
+        return milvus_types.CreateRowPolicyRequest(
+            db_name=db_name,
+            collection_name=collection_name,
+            policy_name=policy_name,
+            policy_type=cls._parse_row_policy_type(policy_type),
+            actions=cls._parse_row_policy_actions(actions),
+            using_expr=using_expr,
+            check_expr=check_expr,
+            description=description,
+        )
+
+    @classmethod
+    def update_row_policy_request(
+        cls,
+        db_name: str,
+        collection_name: str,
+        policy_name: str,
+        policy_type: Union[str, int],
+        actions: Union[str, int, List[Union[str, int]]],
+        using_expr: str = "",
+        check_expr: str = "",
+        description: str = "",
+    ):
+        cls._check_rls_collection(db_name, collection_name)
+        if not validate_str(policy_name):
+            raise ParamError(message=f"invalid policy_name {policy_name}")
+        for name, value in {
+            "using_expr": using_expr,
+            "check_expr": check_expr,
+            "description": description,
+        }.items():
+            if not isinstance(value, str):
+                raise ParamError(message=f"invalid {name} {value}")
+
+        return milvus_types.UpdateRowPolicyRequest(
+            db_name=db_name,
+            collection_name=collection_name,
+            policy_name=policy_name,
+            policy_type=cls._parse_row_policy_type(policy_type),
+            actions=cls._parse_row_policy_actions(actions),
+            using_expr=using_expr,
+            check_expr=check_expr,
+            description=description,
+        )
+
+    @classmethod
+    def drop_row_policy_request(cls, db_name: str, collection_name: str, policy_name: str):
+        cls._check_rls_collection(db_name, collection_name)
+        if not validate_str(policy_name):
+            raise ParamError(message=f"invalid policy_name {policy_name}")
+        return milvus_types.DropRowPolicyRequest(
+            db_name=db_name,
+            collection_name=collection_name,
+            policy_name=policy_name,
+        )
+
+    @classmethod
+    def list_row_policies_request(cls, db_name: str, collection_name: str):
+        cls._check_rls_collection(db_name, collection_name)
+        return milvus_types.ListRowPoliciesRequest(
+            db_name=db_name,
+            collection_name=collection_name,
+        )
+
+    @classmethod
+    def set_rls_principal_tags_request(
+        cls, db_name: str, collection_name: str, principal_name: str, tags: Mapping[str, Any]
+    ):
+        cls._check_rls_collection(db_name, collection_name)
+        if not validate_str(principal_name):
+            raise ParamError(message=f"invalid principal_name {principal_name}")
+        return milvus_types.SetRLSPrincipalTagsRequest(
+            db_name=db_name,
+            collection_name=collection_name,
+            principal_name=principal_name,
+            tags=cls._encode_rls_tags(tags),
+        )
+
+    @classmethod
+    def get_rls_principal_tags_request(
+        cls, db_name: str, collection_name: str, principal_name: str
+    ):
+        cls._check_rls_collection(db_name, collection_name)
+        if not validate_str(principal_name):
+            raise ParamError(message=f"invalid principal_name {principal_name}")
+        return milvus_types.GetRLSPrincipalTagsRequest(
+            db_name=db_name,
+            collection_name=collection_name,
+            principal_name=principal_name,
+        )
+
+    @classmethod
+    def list_rls_principals_request(cls, db_name: str, collection_name: str):
+        cls._check_rls_collection(db_name, collection_name)
+        return milvus_types.ListRLSPrincipalsRequest(
+            db_name=db_name,
+            collection_name=collection_name,
+        )
+
+    @classmethod
+    def delete_rls_principal_tags_request(
+        cls, db_name: str, collection_name: str, principal_name: str, tag_keys: Optional[List[str]]
+    ):
+        cls._check_rls_collection(db_name, collection_name)
+        if not validate_str(principal_name):
+            raise ParamError(message=f"invalid principal_name {principal_name}")
+        cls._check_string_list("tag_keys", tag_keys)
+        return milvus_types.DeleteRLSPrincipalTagsRequest(
+            db_name=db_name,
+            collection_name=collection_name,
+            principal_name=principal_name,
+            tag_keys=tag_keys or [],
+        )
 
     @classmethod
     def create_role_request(cls, role_name: str, description: str = ""):
@@ -2949,7 +3501,9 @@ class Prepare:
 
         if analyzer_params is not None:
             if isinstance(analyzer_params, dict):
-                req.analyzer_params = orjson.dumps(analyzer_params).decode(Config.EncodeProtocol)
+                req.analyzer_params = json.dumps(
+                    analyzer_params, ensure_ascii=False, separators=(",", ":")
+                )
             else:
                 req.analyzer_params = analyzer_params
 
