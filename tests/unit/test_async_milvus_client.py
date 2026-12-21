@@ -932,6 +932,7 @@ class TestAsyncMilvusClientSession:
             ("search", ("col",), {"data": [[0.1, 0.2]]}),
             ("hybrid_search", ("col", [], MagicMock()), {"limit": 10}),
             ("query", ("col",), {"filter": "id > 0"}),
+            ("query_iterator", ("col",), {"filter": "id > 0", "batch_size": 2}),
             ("get", ("col", [1, 2]), {"output_fields": ["id"]}),
         ],
     )
@@ -953,12 +954,13 @@ class TestAsyncMilvusClientSession:
             assert call_kwargs[key] == value
 
     @pytest.mark.asyncio
-    async def test_closed_session_rejects_dql_methods(self):
+    @pytest.mark.parametrize("method", ["query", "query_iterator"])
+    async def test_closed_session_rejects_dql_methods(self, method):
         session = AsyncMilvusClientSession(MagicMock(), "in07-xxx")
         await session.close()
 
         with pytest.raises(MilvusException, match="session is closed"):
-            await session.query("col", filter="id > 0")
+            await getattr(session, method)("col", filter="id > 0")
 
 
 class TestSimpleDelegation:

@@ -610,7 +610,8 @@ class TestQueryIteratorNextExpr:
             schema=_SCHEMA_DICT,
         )
         # _next_id is None initially
-        expr = qi._QueryIterator__setup_next_expr()
+        qi.next()
+        expr = conn.query.call_args.kwargs["expr"]
         assert expr == "pk > 0"
 
     def test_setup_next_expr_with_int_cursor(self):
@@ -625,7 +626,8 @@ class TestQueryIteratorNextExpr:
             schema=_SCHEMA_DICT,
         )
         qi._next_id = 42
-        expr = qi._QueryIterator__setup_next_expr()
+        qi.next()
+        expr = conn.query.call_args.kwargs["expr"]
         assert "pk > 42" in expr
         assert "(pk > 0)" in expr
         # PK cursor must precede the user filter so that right-most-operand
@@ -645,7 +647,8 @@ class TestQueryIteratorNextExpr:
             schema=_SCHEMA_DICT,
         )
         qi._next_id = 211
-        expr = qi._QueryIterator__setup_next_expr()
+        qi.next()
+        expr = conn.query.call_args.kwargs["expr"]
         # element_filter() must remain the right-most operand of AND.
         assert expr == f"pk > 211 and ({user_filter})"
 
@@ -663,7 +666,8 @@ class TestQueryIteratorNextExpr:
         )
         qi._next_id = 211
         qi._next_element_offset = 3
-        expr = qi._QueryIterator__setup_next_expr()
+        qi.next()
+        expr = conn.query.call_args.kwargs["expr"]
         assert expr == f"pk >= 211 and ({user_filter})"
 
     def test_setup_next_expr_with_varchar_cursor(self):
@@ -678,7 +682,8 @@ class TestQueryIteratorNextExpr:
             schema=_VARCHAR_SCHEMA_DICT,
         )
         qi._next_id = "abc"
-        expr = qi._QueryIterator__setup_next_expr()
+        qi.next()
+        expr = conn.query.call_args.kwargs["expr"]
         assert 'pk > "abc"' in expr
 
     def test_setup_next_expr_empty_expr_with_cursor(self):
@@ -694,7 +699,8 @@ class TestQueryIteratorNextExpr:
         )
         qi._next_id = 10
         qi._expr = ""
-        expr = qi._QueryIterator__setup_next_expr()
+        qi.next()
+        expr = conn.query.call_args.kwargs["expr"]
         assert expr == "pk > 10"
 
 
@@ -1184,14 +1190,14 @@ class TestSearchIteratorNextParams:
 
 
 class TestQueryIteratorSeekToOffset:
-    """Cover __seek_to_offset (lines 132, 135-169)."""
+    """Seek past the requested offset before returning the first batch."""
 
     def test_seek_offset_with_results(self):
         """Offset > 0 triggers the seek loop."""
         rows = [{"pk": 1}, {"pk": 2}]
         conn = _make_mock_conn(session_ts=100)
 
-        # The first query call is __setup_ts_by_request, second+ is seek
+        # The first query pins the snapshot, then the iterator seeks.
         seek_res = Mock()
         seek_res.__len__ = Mock(return_value=2)
         seek_res.__iter__ = Mock(return_value=iter(rows))
@@ -1284,7 +1290,7 @@ class TestQueryIteratorConnQueryArgs:
     """Verify arguments with business logic passed to conn.query() in each phase."""
 
     def test_setup_ts_by_request_query_args(self):
-        """__setup_ts_by_request: only sets up mvccTs, output_fields/partition_names should be empty."""
+        """The timestamp probe needs no output fields or partition names."""
         conn = _make_mock_conn(session_ts=100)
 
         QueryIterator(
@@ -1307,7 +1313,7 @@ class TestQueryIteratorConnQueryArgs:
         assert kwargs["reduce_stop_for_best"] == "True"
 
     def test_seek_to_offset_query_args(self):
-        """__seek_to_offset: should use user's partition_names, empty output_fields, iterator disabled."""
+        """An ordinary offset seek uses the requested partitions with iterator mode disabled."""
         rows = [{"pk": 1}, {"pk": 2}]
         conn = _make_mock_conn(session_ts=100)
 
@@ -1475,8 +1481,9 @@ class TestQueryIteratorCpFile:
             assert qi._session_ts == 300
             assert qi._next_id == 99
             assert qi._next_element_offset == 2
+            qi.next()
             assert (
-                qi._QueryIterator__setup_next_expr()
+                conn.query.call_args.kwargs["expr"]
                 == "pk >= 99 and (element_filter(structA, $[int_val] >= 20000))"
             )
             qi.close()
@@ -1649,19 +1656,17 @@ class TestQueryIteratorSavePkCursor:
                 rpc_options={ITERATOR_SESSION_CP_FILE: cp_path},
             )
 
-            # Simulate 100 buffered lines
-            qi._buffer_cursor_lines_number = 100
-            qi._next_id = 42
-
-            # Manually call __save_pk_cursor
-            qi._QueryIterator__save_pk_cursor()
-            # After truncation, lines reset to 0 + 1 new write
-            assert qi._buffer_cursor_lines_number == 1
-            qi.close()
+            try:
+                for pk in range(101):
+                    conn.query.return_value = [{"pk": pk}]
+                    qi.next()
+                assert Path(cp_path).read_text().splitlines() == ["200", "100"]
+            finally:
+                qi.close()
 
 
 class TestQueryIteratorMaybeCache:
-    """Cover __maybe_cache (lines 304-307)."""
+    """Reuse surplus rows when the cache can supply a full batch."""
 
     def test_maybe_cache_large_result(self):
         """When result has >= 2*batch_size items, cache the overflow."""
@@ -2426,7 +2431,7 @@ class TestSearchIteratorVarcharPk:
 
 
 class TestQueryIteratorExtraIsNone:
-    """Cover __setup_ts_by_request when res.extra is None."""
+    """Use the fallback timestamp when the probe has no extra information."""
 
     def test_extra_none_fallback(self):
         conn = Mock()
