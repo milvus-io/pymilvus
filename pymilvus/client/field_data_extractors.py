@@ -6,7 +6,10 @@ type facts: protobuf slot, row width, and validity-mask handling.
 """
 
 import json
-from typing import Any, List, Optional
+from functools import cached_property
+from typing import Any, Iterator, List, Optional, Tuple
+
+import numpy as np
 
 from pymilvus.client import type_info
 from pymilvus.client.types import DataType
@@ -46,7 +49,10 @@ def row_validity(field_data: Any) -> Any:
 
 
 def is_null_cell(field_data: Any, logical_index: int) -> bool:
-    validity = row_validity(field_data)
+    return _is_null(row_validity(field_data), logical_index)
+
+
+def _is_null(validity: Any, logical_index: int) -> bool:
     if validity and logical_index >= len(validity):
         raise MilvusException(message=f"Row validity is shorter than row {logical_index}")
     return bool(validity) and validity[logical_index] is False
@@ -204,6 +210,53 @@ def decode_vector_array_cell(
     return values
 
 
+def _vector_payload(field_data: Any, dense_vector_data: Any = None) -> Tuple[Any, Optional[int]]:
+    if type_info.is_sparse_vector_type(field_data.type):
+        return field_data.vectors.sparse_float_vector.contents, None
+    width = dense_vector_width(field_data.type, field_data.vectors.dim)
+    data = dense_vector_data if dense_vector_data is not None else get_field_data(field_data)
+    return data, width
+
+
+def _vector_at(data: Any, width: Optional[int], physical: int) -> Any:
+    if width is None:
+        return None if physical >= len(data) else sparse_parse_single_row(data[physical])
+    start = physical * width
+    end = start + width
+    return None if len(data) < end else data[start:end]
+
+
+class VectorFieldDecoder:
+    """Share a lazy vector payload and compact row offsets across queries in one result."""
+
+    def __init__(self, field_data: Any):
+        self._field = field_data
+
+    @cached_property
+    def _payload(self):
+        return _vector_payload(self._field)
+
+    @cached_property
+    def _prefix(self):
+        return np.cumsum(row_validity(self._field))
+
+    def iter_range(self, start: int, end: int) -> Iterator[Any]:
+        """Yield in logical order, preserving earlier hits if a later row is invalid."""
+        validity = row_validity(self._field)
+        physical = None
+        for index in range(start, end):
+            if _is_null(validity, index):
+                yield None
+                continue
+
+            # Empty and all-null queries need neither a payload nor a valid dimension.
+            if physical is None:
+                data, width = self._payload
+                physical = int(self._prefix[start - 1]) if start and validity else start
+            yield _vector_at(data, width, physical)
+            physical += 1
+
+
 def decode_cell(
     field_data: Any,
     logical_index: int,
@@ -230,32 +283,17 @@ def decode_cell(
         data = get_field_data(field_data)
         return None if logical_index >= len(data) else data[logical_index]
 
-    if type_info.is_dense_vector_type(field_type):
+    if type_info.is_vector_type(field_type):
         physical = (
             physical_index(field_data, logical_index)
             if physical_index_override is None
             else physical_index_override
         )
-        dim = field_data.vectors.dim
-        width = dense_vector_width(field_type, dim)
-        data = dense_vector_data if dense_vector_data is not None else get_field_data(field_data)
-        start = physical * width
-        end = start + width
-        if len(data) < end:
-            return None
-        value = data[start:end]
-        if wrap_byte_vectors and type_info.is_byte_vector_type(field_type):
+        data, width = _vector_payload(field_data, dense_vector_data)
+        value = _vector_at(data, width, physical)
+        if value is not None and wrap_byte_vectors and type_info.is_byte_vector_type(field_type):
             return [value]
         return value
-
-    if type_info.is_sparse_vector_type(field_type):
-        physical = (
-            physical_index(field_data, logical_index)
-            if physical_index_override is None
-            else physical_index_override
-        )
-        contents = field_data.vectors.sparse_float_vector.contents
-        return None if physical >= len(contents) else sparse_parse_single_row(contents[physical])
 
     if field_type == DataType._ARRAY_OF_VECTOR:
         return decode_vector_array_cell(
