@@ -518,12 +518,7 @@ def error_handler(func_name: str = "") -> Callable[[_F], _F]:
                     _log_rpc_error(inner_name, "RPC error", str(e), start_ts)
                     raise e from e
                 except grpc.FutureTimeoutError as e:
-                    _log_rpc_error(
-                        inner_name,
-                        "grpc Timeout",
-                        f"<{e.__class__.__name__}: {e.code()}, {e.details()}>",
-                        start_ts,
-                    )
+                    _log_rpc_error(inner_name, "grpc Timeout", f"<{e!r}>", start_ts)
                     raise e from e
                 except grpc.RpcError as e:
                     _log_rpc_error(
@@ -550,12 +545,7 @@ def error_handler(func_name: str = "") -> Callable[[_F], _F]:
                 _log_rpc_error(inner_name, "RPC error", str(e), start_ts)
                 raise e from e
             except grpc.FutureTimeoutError as e:
-                _log_rpc_error(
-                    inner_name,
-                    "grpc Timeout",
-                    f"<{e.__class__.__name__}: {e.code()}, {e.details()}>",
-                    start_ts,
-                )
+                _log_rpc_error(inner_name, "grpc Timeout", f"<{e!r}>", start_ts)
                 raise e from e
             except grpc.RpcError as e:
                 _log_rpc_error(
