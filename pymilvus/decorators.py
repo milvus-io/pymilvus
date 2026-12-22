@@ -352,17 +352,30 @@ def retry_on_rpc_failure(
                     else f"[{func.__name__}] Retry run out of {final_retry_times} retry times"
                 )
 
+                last_rpc_error: Optional[grpc.RpcError] = None
+
+                def timeout_error() -> MilvusException:
+                    # Keep the last retried RPC error visible, as the sync path does.
+                    if last_rpc_error is None:
+                        return MilvusException(message=to_msg)
+                    return MilvusException(
+                        last_rpc_error.code(),
+                        f"{to_msg}, {_get_rpc_error_info(last_rpc_error, channel)}",
+                    )
+
                 while True:
+                    if retry_timeout is not None:
+                        remaining = retry_timeout - (time.time() - start_time)
+                        if remaining <= 0:
+                            raise timeout_error() from last_rpc_error
                     try:
                         if retry_timeout is not None:
-                            remaining = retry_timeout - (time.time() - start_time)
-                            if remaining <= 0:
-                                raise MilvusException(message=to_msg)
                             return await asyncio.wait_for(func(*args, **kwargs), timeout=remaining)
                         return await func(*args, **kwargs)
                     except grpc.RpcError as e:
                         if e.code() in IGNORE_RETRY_CODES:
                             raise e from e
+                        last_rpc_error = e
                         # Notify connection manager of retryable RPC errors for recovery
                         if args and hasattr(args[0], "_on_rpc_error"):
                             await args[0]._on_rpc_error(e)
@@ -399,7 +412,7 @@ def retry_on_rpc_failure(
                         else:
                             raise e from e
                     except asyncio.TimeoutError as e:
-                        raise MilvusException(message=to_msg) from e
+                        raise timeout_error() from e
                     except Exception as e:
                         raise e from e
                     finally:
