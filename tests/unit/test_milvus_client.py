@@ -893,6 +893,31 @@ class TestMilvusClientCreateCollection:
                 client._create_collection_with_schema("col", schema, index_params=index_params)
             handler.create_collection.assert_called_once()
 
+    @pytest.mark.parametrize("failing_step", ["create_index", "load_collection"])
+    @pytest.mark.parametrize("with_schema", [True, False])
+    def test_create_collection_reports_existing_collection_on_failure(
+        self, failing_step, with_schema
+    ):
+        handler = _make_handler()
+        getattr(handler, failing_step).side_effect = MilvusException(
+            code=1100, message="server reason"
+        )
+        kwargs = {"dimension": 4}
+        if with_schema:
+            schema = MilvusClient.create_schema()
+            schema.add_field("id", DataType.INT64, is_primary=True)
+            schema.add_field("vec", DataType.FLOAT_VECTOR, dim=4)
+            index_params = MilvusClient.prepare_index_params("vec", index_type="FLAT")
+            kwargs = {"schema": schema, "index_params": index_params}
+        with patch("pymilvus.client.grpc_handler.GrpcHandler", return_value=handler):
+            client = MilvusClient()
+            with pytest.raises(MilvusException) as exc_info:
+                client.create_collection("col", **kwargs)
+        assert exc_info.value.code == 1100
+        assert "server reason" in str(exc_info.value)
+        assert "collection 'col' exists on the server" in str(exc_info.value)
+        handler.drop_collection.assert_not_called()
+
     def test_create_index_iterates_params(self):
         handler = _make_handler()
         with patch("pymilvus.client.grpc_handler.GrpcHandler", return_value=handler):
