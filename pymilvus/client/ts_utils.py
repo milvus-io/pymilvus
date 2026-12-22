@@ -58,7 +58,15 @@ def construct_guarantee_ts(
     collection_name: str, kwargs: Dict, endpoint: str = "", db_name: str = ""
 ):
     if kwargs.get(ITERATOR_FIELD) is not None:
-        return True
+        # Iterators manage guarantee_timestamp themselves: Milvus reads a positive value on an
+        # iterator request as the MVCC snapshot to read at, and the iterator pins it to the
+        # session ts of its first page. So it is left untouched here (the BOUNDED_TS and
+        # EVENTUALLY_TS sentinels would become a bogus snapshot), and only an explicit
+        # consistency level is forwarded so the server resolves the first page from it.
+        if kwargs.get("consistency_level") is None:
+            return True
+        kwargs["consistency_level"] = get_consistency_level(kwargs["consistency_level"])
+        return False
 
     consistency_level = kwargs.get("consistency_level")
     if consistency_level is None:
