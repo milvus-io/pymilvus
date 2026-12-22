@@ -200,15 +200,13 @@ class TestPublicExports:
         assert DQLRequest.__parameters__[0].__covariant__
         assert DQLResult.__parameters__[0].__covariant__
 
-    def test_dql_module_imports_without_typing_extensions_or_310_only_symbols(self):
-        """Ensure Python 3.9 compatibility: runtime import never requires ParamSpec/Concatenate."""
+    def test_dql_module_imports_without_typing_extensions(self):
+        """Runtime import must not require typing_extensions (stdlib-only on >=3.10)."""
         for mod in (client_dql_mod, client_search_req_mod):
             tree = ast.parse(Path(mod.__file__).read_text(encoding="utf-8"))
             for child in ast.walk(tree):
                 if isinstance(child, ast.ImportFrom):
                     assert child.module != "typing_extensions"
-                    imported = {alias.name for alias in child.names}
-                    assert not (imported & {"ParamSpec", "Concatenate"})
 
         code = (
             "import sys, grpc\n"

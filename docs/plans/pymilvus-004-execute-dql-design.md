@@ -17,12 +17,12 @@ Instead, this design makes `SearchRequest` a first-class immutable value objectâ
 - **One request model for single and batch execution:** The exact same `SearchRequest` instance can be passed to `client.search(req, timeout=...)` and `client.execute_dql([req, ...], timeout=...)` with identical DB resolution and query semantics.
 - **Closed request data vs. open API execution:** `SearchRequest` has a closed, explicit keyword-only signature (no `**kwargs`, no hand-maintained blacklists); execution APIs (`search(req, **kwargs)` and `execute_dql(reqs, **kwargs)`) remain open via `**kwargs` so future RPC/call-level options pass through without SDK allowlist changes.
 - **Strict separation of query data and call behavior:** Execution controls (`timeout`, `retry_times`, `retry_on_rate_limit`, `client_request_id`, `cluster_id`, `rls_principal`, `skip_rls`) belong exclusively to client/session call methods, never to `SearchRequest`.
-- **Clean Python 3.9+ static typing with zero runtime dependencies:** Covariant `DQLRequest[T_co]` and `DQLResult[T_co]` plus `typing.overload` on `search()` give accurate IDE autocomplete and mypy/pyright inference using only the Python 3.9 standard library (no `typing_extensions`).
+- **Clean Python 3.10+ static typing with zero runtime dependencies:** Covariant `DQLRequest[T_co]` and `DQLResult[T_co]` plus `typing.overload` on `search()` give accurate IDE autocomplete and mypy/pyright inference using only the Python 3.10 standard library (no `typing_extensions`).
 - **Two-tier validation for evolvability:** Single-field static type checks fail fast in `__init__`; cross-field protocol/feature constraints (such as `data`/`ids` presence, `search_aggregation` vs. `group_by`, `ranker` vs. `function_chains`) stay isolated in `_to_proto()` / `Prepare` so future server capabilities (e.g., vectorless collections) require changing only one seam.
 - **Zero protobuf leakage & zero duplicate `Prepare`:** Protobuf serialization (`_to_proto` / `_to_dql_proto`) stays strictly internal and delegates to existing `Prepare.search_requests_with_expr`, preserving 100% compatibility with legacy flat `search()`, ORM callers, `hybrid_search`, `SearchIteratorV2`, and existing unit tests.
 - **Honest v1 scope:** Export only `SearchRequest` (matching Milvus server `ExecuteDQL`'s v1 `SearchRequest`-only support), while laying the shared `DQLRequest[T_co]` foundation for future `QueryRequest`, `HybridSearchRequest`, and enhanced `output_fields` projections.
 
-**Tech Stack:** Python 3.9+, `typing` (`Generic`, `TypeVar`, `overload`), `dataclasses`, `grpc`, `asyncio`.
+**Tech Stack:** Python 3.10+, `typing` (`Generic`, `TypeVar`, `overload`), `dataclasses`, `grpc`, `asyncio`.
 
 ---
 
@@ -262,7 +262,7 @@ Abstract frozen generic base class (`T_co = TypeVar("T_co", covariant=True)`). C
 
 ### `SearchRequest(DQLRequest[SearchResult])` (`pymilvus/client/search_request.py`)
 
-Frozen dataclass with explicit `__init__(self, collection_name: str, *, ...)` so `collection_name` accepts positional or keyword passing and every other field is keyword-only on Python 3.9+. No `**kwargs`, no `replace()`, no public `to_proto()`.
+Frozen dataclass with explicit `__init__(self, collection_name: str, *, ...)` so `collection_name` accepts positional or keyword passing and every other field is keyword-only on Python 3.10+. No `**kwargs`, no `replace()`, no public `to_proto()`.
 
 **Search-specific attributes (in addition to `DQLRequest` fields):**
 
@@ -414,7 +414,7 @@ def execute_dql(
 
 1. **Exports & closed model invariants:**
    - Top-level exports include `DQLRequest`, `SearchRequest`, `DQLResult` (no `DQL`, no `replace()`, no public `to_proto()`).
-   - Python 3.9 stdlib-only imports (no `typing_extensions` import at runtime).
+   - Python 3.10 stdlib-only imports (no `typing_extensions` import at runtime).
    - Closed signature rejects `timeout`, `retry_times`, `client_request_id`, `cluster_id`, `rls_principal`, `skip_rls`, `expr_params`, and unknown kwargs with `TypeError`.
    - Frozen immutability (`AttributeError` / `FrozenInstanceError` on mutation) and zero in-place mutation of caller-owned `search_params` / `filter_params` / `output_fields`.
 2. **Validation layering:**
