@@ -1224,7 +1224,7 @@ class AsyncGrpcHandler:
         _cached_schema = kwargs.get("schema")
         if not _cached_schema:
             for req in reqs:
-                if req.data is not None and len(req.data) > 0 and isinstance(req.data[0], bytes):
+                if needs_search_schema(req.data, req.anns_field, _cached_schema):
                     _cached_schema, _ = await self._get_schema(
                         collection_name, timeout=timeout, context=context, **kwargs
                     )
