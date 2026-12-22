@@ -126,7 +126,10 @@ class MilvusClient(BaseMilvusClient):
         self.is_self_hosted = bool(self.get_server_type() == "milvus")
 
     def session(self, cluster_id: str) -> "MilvusClientSession":
-        """Create a lightweight client session pinned to a target cluster."""
+        """Create a lightweight client session pinned to a target cluster.
+
+        Zilliz Cloud only.
+        """
         validate_param("cluster_id", cluster_id, str)
         return MilvusClientSession(self, cluster_id)
 
@@ -4112,7 +4115,10 @@ class MilvusClient(BaseMilvusClient):
 
 
 class MilvusClientSession:
-    """DQL session bound to a cluster id and backed by a parent MilvusClient."""
+    """DQL session bound to a cluster id and backed by a parent MilvusClient.
+
+    Zilliz Cloud only.
+    """
 
     def __init__(self, parent: MilvusClient, cluster_id: str) -> None:
         self._parent = parent

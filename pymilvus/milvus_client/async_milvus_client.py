@@ -21,12 +21,13 @@ from typing import (
 from pymilvus.client import type_info
 from pymilvus.client.abstract import AnnSearchRequest, BaseRanker
 from pymilvus.client.connection_manager import AsyncConnectionManager, ConnectionConfig
-from pymilvus.client.constants import CLUSTER_ID, DEFAULT_CONSISTENCY_LEVEL
+from pymilvus.client.constants import CLUSTER_ID, DEFAULT_CONSISTENCY_LEVEL, UNLIMITED
 from pymilvus.client.dql import (
     DQLRequest,
     DQLResult,
     validate_execute_dql_params,
 )
+from pymilvus.client.iterator import AsyncQueryIterator
 from pymilvus.client.search_aggregation import SearchAggregation
 from pymilvus.client.search_request import SearchRequest, extract_search_request
 from pymilvus.client.search_result import SearchResult
@@ -118,7 +119,10 @@ class AsyncMilvusClient(BaseMilvusClient):
         self._closed = False
 
     def session(self, cluster_id: str) -> "AsyncMilvusClientSession":
-        """Create a lightweight client session pinned to a target cluster."""
+        """Create a lightweight client session pinned to a target cluster.
+
+        Zilliz Cloud only.
+        """
         validate_param("cluster_id", cluster_id, str)
         return AsyncMilvusClientSession(self, cluster_id)
 
@@ -914,6 +918,51 @@ class AsyncMilvusClient(BaseMilvusClient):
             expr_params=kwargs.pop("filter_params", {}),
             context=self._generate_call_context(**kwargs),
             **kwargs,
+        )
+
+    async def query_iterator(
+        self,
+        collection_name: str,
+        batch_size: Optional[int] = 1000,
+        limit: Optional[int] = UNLIMITED,
+        filter: Optional[str] = "",
+        output_fields: Optional[List[str]] = None,
+        partition_names: Optional[List[str]] = None,
+        timeout: Optional[float] = None,
+        **kwargs,
+    ) -> AsyncQueryIterator:
+        """Return an async iterator over batches of rows matching the filter.
+
+        Use `async for batch in iterator` or call `await iterator.next()` until it
+        returns an empty list. Call `iterator.get_cursor()` to inspect the current
+        position and `await iterator.close()` to release resources.
+
+        If `iterator_cp_file` is set, checkpoint I/O runs synchronously on the
+        event-loop thread, including opening and reading the file, writing and
+        flushing the cursor per batch, and closing and removing the file. Use
+        local disk or omit checkpointing on latency-sensitive event loops.
+        """
+        if filter is not None and not isinstance(filter, str):
+            raise DataTypeNotMatchException(message=ExceptionsMessage.ExprType % type(filter))
+        AsyncQueryIterator._validate_batch_size(batch_size)
+
+        conn = await self._get_connection()
+        context = self._generate_call_context(**kwargs)
+        schema_dict, _ = await conn._get_schema(
+            collection_name, timeout=timeout, context=context, **kwargs
+        )
+        return await AsyncQueryIterator.create(
+            handler=conn,
+            context=context,
+            collection_name=collection_name,
+            batch_size=batch_size,
+            limit=limit,
+            expr=filter,
+            output_fields=output_fields,
+            partition_names=partition_names,
+            schema=schema_dict,
+            timeout=timeout,
+            rpc_options=self._with_cluster_id(kwargs),
         )
 
     async def get(
@@ -3346,7 +3395,10 @@ class AsyncMilvusClient(BaseMilvusClient):
 
 
 class AsyncMilvusClientSession:
-    """Async DQL session bound to a cluster id and backed by a parent client."""
+    """Async DQL session bound to a cluster id and backed by a parent client.
+
+    Zilliz Cloud only.
+    """
 
     def __init__(self, parent: AsyncMilvusClient, cluster_id: str) -> None:
         self._parent = parent
@@ -3416,6 +3468,10 @@ class AsyncMilvusClientSession:
     async def query(self, *args, **kwargs):
         self._ensure_open()
         return await self._parent.query(*args, **self._with_cluster_id(kwargs))
+
+    async def query_iterator(self, *args, **kwargs) -> AsyncQueryIterator:
+        self._ensure_open()
+        return await self._parent.query_iterator(*args, **self._with_cluster_id(kwargs))
 
     async def get(self, *args, **kwargs):
         self._ensure_open()
