@@ -6,6 +6,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 import pytest
+from pymilvus.client.constants import BOUNDED_TS, EVENTUALLY_TS
 from pymilvus.exceptions import MilvusException, ParamError
 from pymilvus.orm.constants import (
     CALC_DIST_BM25,
@@ -19,7 +20,9 @@ from pymilvus.orm.constants import (
     DEFAULT_SEARCH_EXTENSION_RATE,
     EF,
     FIELDS,
+    GUARANTEE_TIMESTAMP,
     IS_PRIMARY,
+    ITERATOR_FIELD,
     ITERATOR_SESSION_CP_FILE,
     ITERATOR_SESSION_TS_FIELD,
     MAX_BATCH_SIZE,
@@ -471,6 +474,78 @@ class TestQueryIteratorInit:
                 output_fields=["pk"],
                 schema=_SCHEMA_DICT,
             )
+
+
+class TestQueryIteratorConsistencyLevel:
+    """Bounded/Eventually should use the same sentinel guarantee_timestamp a
+    plain query() would (not the probed real timestamp), and the per-page
+    request should drop the server-side iterator flag for those sentinel
+    pages -- see https://github.com/milvus-io/pymilvus/issues/3945.
+    """
+
+    @pytest.mark.parametrize(
+        ("consistency_level", "expected_ts"),
+        [
+            (None, 100),
+            ("Strong", 100),
+            ("Session", 100),
+            ("Bounded", BOUNDED_TS),
+            ("Eventually", EVENTUALLY_TS),
+        ],
+    )
+    def test_guarantee_ts_by_consistency_level(self, consistency_level, expected_ts):
+        conn = _make_mock_conn(session_ts=100)
+        kwargs = {} if consistency_level is None else {"consistency_level": consistency_level}
+        qi = QueryIterator(
+            handler=conn,
+            context=None,
+            collection_name="test",
+            batch_size=10,
+            expr="pk > 0",
+            output_fields=["pk"],
+            schema=_SCHEMA_DICT,
+            rpc_options=kwargs,
+        )
+        assert qi._query_options[GUARANTEE_TIMESTAMP] == expected_ts
+
+    def test_next_drops_iterator_flag_for_bounded(self):
+        conn = _make_mock_conn(session_ts=100)
+        qi = QueryIterator(
+            handler=conn,
+            context=None,
+            collection_name="test",
+            batch_size=10,
+            expr="pk > 0",
+            output_fields=["pk"],
+            schema=_SCHEMA_DICT,
+            rpc_options={"consistency_level": "Bounded"},
+        )
+        conn.query.return_value = _make_query_res([])
+
+        qi.next()
+
+        page_kwargs = conn.query.call_args.kwargs
+        assert page_kwargs[GUARANTEE_TIMESTAMP] == BOUNDED_TS
+        assert ITERATOR_FIELD not in page_kwargs
+
+    def test_next_keeps_iterator_flag_by_default(self):
+        conn = _make_mock_conn(session_ts=100)
+        qi = QueryIterator(
+            handler=conn,
+            context=None,
+            collection_name="test",
+            batch_size=10,
+            expr="pk > 0",
+            output_fields=["pk"],
+            schema=_SCHEMA_DICT,
+        )
+        conn.query.return_value = _make_query_res([])
+
+        qi.next()
+
+        page_kwargs = conn.query.call_args.kwargs
+        assert page_kwargs[GUARANTEE_TIMESTAMP] == 100
+        assert page_kwargs[ITERATOR_FIELD] == "True"
 
 
 class TestQueryIteratorNext:
