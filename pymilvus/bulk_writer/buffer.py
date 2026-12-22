@@ -333,7 +333,7 @@ class Buffer:
             if field_schema.dtype == DataType.JSON:
                 data[k] = [json.dumps(val) for val in v]
             elif field_schema.dtype == DataType.SPARSE_FLOAT_VECTOR:
-                data[k] = [None if val is None else json.dumps(val) for val in v]
+                data[k] = [json.dumps(val) for val in v]
             elif field_schema.dtype in {DataType.FLOAT16_VECTOR, DataType.BFLOAT16_VECTOR}:
                 arr = []
                 for val in v:
@@ -344,6 +344,10 @@ class Buffer:
                             np.frombuffer(val, dtype=NUMPY_TYPE_CREATOR[field_schema.dtype.name])
                         )
                 data[k] = arr
+            elif field_schema.dtype == DataType.INT64:
+                # pandas infers float64 for a list holding None, which loses
+                # precision above 2**53; the nullable dtype stays int64
+                data[k] = pd.array(v, dtype="Int64")
             else:
                 data[k] = v
 
