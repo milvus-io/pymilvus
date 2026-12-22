@@ -337,7 +337,9 @@ class Buffer:
             elif field_schema.dtype in {DataType.FLOAT16_VECTOR, DataType.BFLOAT16_VECTOR}:
                 arr = []
                 for val in v:
-                    if isinstance(val, list):
+                    if val is None:
+                        arr.append(None)
+                    elif isinstance(val, list):
                         arr.append(np.asarray(val, dtype=np.float32))
                     else:
                         arr.append(
