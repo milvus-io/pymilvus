@@ -918,3 +918,41 @@ class TestBufferExtended:
 
         with pytest.raises(MilvusException, match="Test error message"):
             buffer._throw("Test error message")
+
+
+class TestInt64AboveTwoToTheFiftyThree:
+    @pytest.fixture
+    def schema(self):
+        fields = [
+            FieldSchema(name="id", dtype=DataType.INT64, is_primary=True, auto_id=False),
+            FieldSchema(name="vector", dtype=DataType.FLOAT_VECTOR, dim=2),
+            FieldSchema(name="n", dtype=DataType.INT64, nullable=True),
+        ]
+        return CollectionSchema(fields=fields)
+
+    def _write(self, schema, rows, tmp_path):
+        import pyarrow.parquet as pq
+
+        buffer = Buffer(schema, BulkFileType.PARQUET)
+        for row in rows:
+            buffer.append_row(row)
+        buffer.persist(str(tmp_path / "out"))
+        files = sorted(tmp_path.glob("*.parquet"))
+        assert files, "the writer produced no parquet file"
+        return pq.read_table(files[0])
+
+    def test_a_nullable_int64_keeps_values_above_2_53(self, schema, tmp_path):
+        big = 4611686018427387905
+        table = self._write(schema, [{"id": 1, "vector": [0.1, 0.2], "n": big}], tmp_path)
+
+        assert table.column("n").to_pylist() == [big]
+
+    def test_a_nullable_int64_keeps_a_null_and_a_large_value_together(self, schema, tmp_path):
+        big = 4611686018427387905
+        table = self._write(
+            schema,
+            [{"id": 1, "vector": [0.1, 0.2], "n": None}, {"id": 2, "vector": [0.3, 0.4], "n": big}],
+            tmp_path,
+        )
+
+        assert table.column("n").to_pylist() == [None, big]
