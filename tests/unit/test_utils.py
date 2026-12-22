@@ -83,6 +83,19 @@ class TestMktsFromHybridts:
         expected = (physical_ms + 500) << LOGICAL_BITS
         assert result == expected
 
+    def test_with_timedelta_of_seconds_and_days(self):
+        physical_ms = 1000
+        hybridts = physical_ms << LOGICAL_BITS
+        cases = (
+            (timedelta(seconds=5), 5000),
+            (timedelta(minutes=1), 60000),
+            (timedelta(days=1), 86400000),
+            (timedelta(seconds=5, microseconds=500000), 5500),
+        )
+        for delta, offset_ms in cases:
+            result = utils.mkts_from_hybridts(hybridts, delta=delta)
+            assert result == (physical_ms + offset_ms) << LOGICAL_BITS
+
     def test_with_both_milliseconds_and_delta(self):
         physical_ms = 1000
         hybridts = physical_ms << LOGICAL_BITS
@@ -138,6 +151,24 @@ class TestMktsFromUnixtime:
         result = utils.mkts_from_unixtime(epoch, delta=delta)
         expected = 1500 << LOGICAL_BITS
         assert result == expected
+
+    def test_with_timedelta_of_seconds_and_days(self):
+        epoch = 1.0
+        cases = (
+            (timedelta(seconds=5), 5000),
+            (timedelta(minutes=1), 60000),
+            (timedelta(days=1), 86400000),
+            (timedelta(seconds=5, microseconds=500000), 5500),
+        )
+        for delta, offset_ms in cases:
+            result = utils.mkts_from_unixtime(epoch, delta=delta)
+            assert result == (1000 + offset_ms) << LOGICAL_BITS
+
+    def test_timedelta_matches_equivalent_milliseconds(self):
+        epoch = 1000.0
+        assert utils.mkts_from_unixtime(
+            epoch, delta=timedelta(seconds=5)
+        ) == utils.mkts_from_unixtime(epoch, milliseconds=5000)
 
     def test_with_both_milliseconds_and_delta(self):
         epoch = 1.0
