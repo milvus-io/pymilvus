@@ -6,6 +6,7 @@ from unittest.mock import patch
 
 import numpy as np
 import pyarrow as pa
+import pyarrow.parquet as pq
 import pytest
 from pymilvus.bulk_writer.buffer import Buffer
 from pymilvus.bulk_writer.constants import DYNAMIC_FIELD_NAME, BulkFileType
@@ -918,3 +919,24 @@ class TestBufferExtended:
 
         with pytest.raises(MilvusException, match="Test error message"):
             buffer._throw("Test error message")
+
+
+class TestBufferParquetNulls:
+    @pytest.fixture
+    def nullable_schema(self):
+        fields = [
+            FieldSchema(name="id", dtype=DataType.INT64, is_primary=True, auto_id=False),
+            FieldSchema(name="vector", dtype=DataType.FLOAT_VECTOR, dim=2),
+            FieldSchema(name="payload", dtype=DataType.JSON, nullable=True),
+            FieldSchema(name="n", dtype=DataType.INT64, nullable=True),
+        ]
+        return CollectionSchema(fields=fields)
+
+    def test_json_null_is_written_as_parquet_null(self, nullable_schema, tmp_path):
+        buffer = Buffer(nullable_schema, BulkFileType.PARQUET)
+        buffer.append_row({"id": 1, "vector": [0.1, 0.2], "payload": None, "n": 1})
+        buffer.append_row({"id": 2, "vector": [0.3, 0.4], "payload": {"a": 1}, "n": None})
+        files = buffer.persist(str(tmp_path / "json_null"))
+        table = pq.read_table(files[0])
+        assert table.column("payload").to_pylist() == [None, '{"a": 1}']
+        assert table.column("payload").null_count == 1
