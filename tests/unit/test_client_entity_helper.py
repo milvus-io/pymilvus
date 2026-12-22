@@ -1635,3 +1635,20 @@ class TestLogicalTypeRowInsertPaths:
             ]
             assert fields["bfloat16"].vectors.WhichOneof("data") == "float_vector"
             assert fields["bfloat16"].vectors.bfloat16_vector == b""
+
+
+class TestSparseRowPayloadDim:
+    def test_row_insert_declares_sparse_dim(self):
+        field_data = schema_types.FieldData(field_id=100, type=DataType.SPARSE_FLOAT_VECTOR)
+        entity_helper._pack_sparse_vector_row({1: 0.5, 9: 0.25}, field_data, "sparse")
+        payload = field_data.vectors.sparse_float_vector
+        assert len(payload.contents) == 1
+        assert payload.dim == 10
+
+    def test_row_insert_keeps_largest_dim(self):
+        field_data = schema_types.FieldData(field_id=100, type=DataType.SPARSE_FLOAT_VECTOR)
+        entity_helper._pack_sparse_vector_row({1: 0.5, 9: 0.25}, field_data, "sparse")
+        entity_helper._pack_sparse_vector_row({3: 0.1}, field_data, "sparse")
+        payload = field_data.vectors.sparse_float_vector
+        assert payload.dim == 10
+        assert len(payload.contents) == 2
