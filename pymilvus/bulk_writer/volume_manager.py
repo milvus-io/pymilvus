@@ -1,3 +1,8 @@
+"""Zilliz Cloud volume management APIs.
+
+Zilliz Cloud only.
+"""
+
 import logging
 from typing import Optional
 
