@@ -1,16 +1,15 @@
 import datetime
 import importlib.util
+import json
 import struct
 import time
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Optional, Tuple, Union
 
-import orjson
 from dateutil.parser import isoparse
 
 from pymilvus.exceptions import MilvusException, ParamError, SchemaMismatchRetryableException
 from pymilvus.grpc_gen import common_pb2
-from pymilvus.settings import Config
 
 from .constants import LOGICAL_BITS, LOGICAL_BITS_MASK
 from .types import DataType
@@ -73,7 +72,7 @@ valid_binary_metric_types = frozenset(
 def check_status(status: common_pb2.Status):
     if status.code != 0 or status.error_code != 0:
         if status.error_code == common_pb2.SchemaMismatch:
-            raise SchemaMismatchRetryableException(status.reason)
+            raise SchemaMismatchRetryableException.from_status(status)
         raise MilvusException.from_status(status)
 
 
@@ -311,7 +310,7 @@ def dumps(v: Union[dict, str]) -> str:
     # Use JSON serialization for dicts to ensure proper formatting
     # For other types (strings, numbers, booleans), use str() to maintain compatibility
     if isinstance(v, dict):
-        return orjson.dumps(v).decode(Config.EncodeProtocol)
+        return json.dumps(v, ensure_ascii=False, separators=(",", ":"))
     return str(v)
 
 
@@ -421,10 +420,7 @@ def sparse_parse_single_row(data: bytes) -> SparseRowOutputType:
     if len(data) % 8 != 0:
         raise ParamError(message=f"The length of data must be a multiple of 8, got {len(data)}")
 
-    return {
-        struct.unpack("I", data[i : i + 4])[0]: struct.unpack("f", data[i + 4 : i + 8])[0]
-        for i in range(0, len(data), 8)
-    }
+    return dict(struct.iter_unpack("If", data))
 
 
 def type_schema_to_dict(schema: Any) -> Dict:
@@ -461,6 +457,8 @@ def convert_struct_fields_to_user_format(struct_array_fields: List[Dict]) -> Lis
             "element_type": DataType.STRUCT,
             "params": {},
         }
+        if struct_field_info.get("external_field"):
+            user_struct_field["external_field"] = struct_field_info["external_field"]
         if struct_field_info.get("nullable", False):
             user_struct_field["nullable"] = True
 
@@ -497,6 +495,8 @@ def convert_struct_fields_to_user_format(struct_array_fields: List[Dict]) -> Lis
                     "description": f.get("description", ""),
                 }
 
+                if f.get("external_field"):
+                    struct_sub_field["external_field"] = f["external_field"]
                 if f.get("element_nullable", False):
                     struct_sub_field["nullable"] = True
 
