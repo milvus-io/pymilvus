@@ -258,6 +258,8 @@ class MilvusClient(BaseMilvusClient):
         in will be used to initiate the collection.
 
         Args:
+            grpc_compression (str, optional): Send this request with "gzip" or "identity"
+                (uncompressed). Defaults to the channel's compression setting.
             data (List[Dict[str, any]]): A list of dicts to pass in. If list not provided, will
                 cast to list.
             timeout (float, optional): The timeout to use, will override init timeout. Defaults
@@ -539,6 +541,8 @@ class MilvusClient(BaseMilvusClient):
         applies to the single search RPC. The flat form accepts the options below.
 
         Args:
+            grpc_compression (str, optional): Send this request with "gzip" or "identity"
+                (uncompressed). Defaults to the channel's compression setting.
             data (Optional[Union[List[list], list]]): The vector/vectors/embedding
                 list to search.
             limit (int, optional): How many results to return per search. Defaults to 10.

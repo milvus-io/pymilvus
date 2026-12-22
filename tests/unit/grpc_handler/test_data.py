@@ -3,6 +3,7 @@
 from unittest.mock import MagicMock, patch
 
 import pytest
+from grpc._cython import cygrpc
 from pymilvus import AnnSearchRequest, FieldOp, RRFRanker
 from pymilvus.client.call_context import CallContext
 from pymilvus.client.types import DataType
@@ -20,7 +21,8 @@ from .conftest import make_mutation_response
 class TestGrpcHandlerDataOps:
     """Tests for data operations."""
 
-    def test_insert_rows(self, handler, mock_schema):
+    @pytest.mark.parametrize("compression", [None, "gzip", "identity"])
+    def test_insert_rows(self, handler, mock_schema, compression):
         mock_resp = make_mutation_response(insert_cnt=2, ids=[1, 2])
         handler._stub.Insert.return_value = mock_resp
 
@@ -29,8 +31,23 @@ class TestGrpcHandlerDataOps:
                 {"id": 1, "vector": [0.1, 0.2, 0.3, 0.4]},
                 {"id": 2, "vector": [0.5, 0.6, 0.7, 0.8]},
             ]
-            result = handler.insert_rows("coll", entities)
+            context = CallContext("vectors")
+            result = handler.insert_rows(
+                "coll", entities, context=context, grpc_compression=compression
+            )
             assert result.insert_count == 2
+            metadata = dict(handler._stub.Insert.call_args.kwargs["metadata"])
+            assert metadata["dbname"] == "vectors"
+            assert metadata.get(cygrpc.GRPC_COMPRESSION_REQUEST_ALGORITHM_MD_KEY) == compression
+
+    def test_unsupported_insert_compression(self, handler, mock_schema):
+        with patch.object(handler, "_get_schema", return_value=(mock_schema, 0)), pytest.raises(
+            ParamError, match="grpc_compression"
+        ):
+            handler.insert_rows(
+                "coll", [{"id": 1, "vector": [0.0] * 4}], grpc_compression="deflate"
+            )
+        handler._stub.Insert.assert_not_called()
 
     def test_upsert_rows(self, handler, mock_schema):
         mock_resp = make_mutation_response(insert_cnt=1, ids=[1], upsert_cnt=1)
@@ -101,6 +118,7 @@ class TestGrpcHandlerSearchOps:
         ):
             handler.search("coll", "vec", {"metric_type": "L2"}, 10, data=[[0.1, 0.2, 0.3, 0.4]])
             handler._stub.Search.assert_called_once()
+            assert handler._stub.Search.call_args.kwargs["metadata"] is None
 
     def test_search_async(self, handler):
         mock_future = MagicMock()
@@ -110,9 +128,17 @@ class TestGrpcHandlerSearchOps:
             "pymilvus.client.grpc_handler.ts_utils.construct_guarantee_ts", return_value=True
         ):
             result = handler.search(
-                "coll", "vec", {"metric_type": "L2"}, 10, data=[[0.1, 0.2, 0.3, 0.4]], _async=True
+                "coll",
+                "vec",
+                {"metric_type": "L2"},
+                10,
+                data=[[0.1, 0.2, 0.3, 0.4]],
+                _async=True,
+                grpc_compression="gzip",
             )
             assert result is not None
+            metadata = dict(handler._stub.Search.future.call_args.kwargs["metadata"])
+            assert metadata[cygrpc.GRPC_COMPRESSION_REQUEST_ALGORITHM_MD_KEY] == "gzip"
 
     def test_hybrid_search_sync(self, handler):
         mock_resp = MagicMock()
