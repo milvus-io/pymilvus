@@ -2097,6 +2097,26 @@ class TestMilvusClientMiscOps:
         assert "rg1" in client.list_resource_groups()
 
 
+class TestMilvusClientResourceGroupTimeout:
+    _CASES = [
+        ("create_resource_group", ("rg1",)),
+        ("drop_resource_group", ("rg1",)),
+        ("update_resource_groups", ({},)),
+        ("describe_resource_group", ("rg1",)),
+        ("list_resource_groups", ()),
+        ("transfer_replica", ("rg1", "rg2", "col", 1)),
+    ]
+
+    @pytest.mark.parametrize("method,args", _CASES, ids=[c[0] for c in _CASES])
+    def test_timeout_is_forwarded_as_keyword(self, mc, method, args):
+        # retry_on_rpc_failure only reads timeout from kwargs, so passing it
+        # positionally makes a failing call retry for minutes.
+        client, handler = mc
+        getattr(client, method)(*args, timeout=7.5)
+        _, kwargs = getattr(handler, method).call_args
+        assert kwargs["timeout"] == 7.5
+
+
 class TestMilvusClientRBACOps:
     def test_create_user_forwards_description(self, mc):
         client, handler = mc
