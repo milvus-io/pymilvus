@@ -1,3 +1,8 @@
+"""Zilliz Cloud volume file upload manager.
+
+Zilliz Cloud only.
+"""
+
 from __future__ import annotations
 
 import logging
