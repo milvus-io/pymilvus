@@ -1,6 +1,7 @@
 import datetime
 import importlib.util
 import json
+import re
 import struct
 import time
 from datetime import timedelta
@@ -67,6 +68,16 @@ valid_binary_metric_types = frozenset(
         "SUPERSTRUCTURE",
     }
 )
+
+
+_URI_USERINFO = re.compile(r"^([A-Za-z][A-Za-z0-9+.-]*://)?[^/?#]*@")
+
+
+def redact_uri(uri: Any) -> Any:
+    """Mask the ``user:password@`` part of a URI so it can be logged or shown in errors."""
+    if not isinstance(uri, str):
+        return uri
+    return _URI_USERINFO.sub(r"\1***@", uri, count=1)
 
 
 def check_status(status: common_pb2.Status):

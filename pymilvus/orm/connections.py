@@ -21,6 +21,7 @@ from pymilvus.client.async_grpc_handler import AsyncGrpcHandler
 from pymilvus.client.call_context import CallContext
 from pymilvus.client.check import is_legal_address, is_legal_host, is_legal_port
 from pymilvus.client.grpc_handler import GrpcHandler, ReconnectHandler
+from pymilvus.client.utils import redact_uri
 from pymilvus.decorators import deprecated
 from pymilvus.exceptions import (
     ConnectionConfigException,
@@ -343,7 +344,7 @@ class Connections(metaclass=SingleInstanceMetaClass):
             # start milvuslite
             if not kwargs["uri"].endswith(".db"):
                 raise ConnectionConfigException(
-                    message=f"uri: {kwargs['uri']} is illegal, needs start with [unix, http, https, tcp] or a local file endswith [.db]"
+                    message=f"uri: {redact_uri(kwargs['uri'])} is illegal, needs start with [unix, http, https, tcp] or a local file endswith [.db]"
                 )
             logger.info(f"Pass in the local path {kwargs['uri']}, and run it using milvus-lite")
             parent_path = pathlib.Path(kwargs["uri"]).parent
