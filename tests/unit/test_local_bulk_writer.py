@@ -605,12 +605,14 @@ class TestLocalBulkWriter:
             schema=schema, local_path=temp_dir, file_type=BulkFileType.PARQUET
         ) as writer:
             writer.append_row({"id": 1, "price": 10, "total": np.int64(3), "scores": [1, 2.5]})
+            # above 2**53: must not be written as an int64 column Arrow then refuses
+            writer.append_row({"id": 2, "price": 1, "total": 2**60, "scores": [2**60]})
             writer.commit()
             table = pq.read_table(writer.batch_files[0][0])
 
-        assert table.column("price").to_pylist() == [10.0]
-        assert table.column("total").to_pylist() == [3.0]
-        assert table.column("scores").to_pylist() == [[1.0, 2.5]]
+        assert table.column("price").to_pylist() == [10.0, 1.0]
+        assert table.column("total").to_pylist() == [3.0, float(2**60)]
+        assert table.column("scores").to_pylist() == [[1.0, 2.5], [float(2**60)]]
 
     @pytest.mark.parametrize("field", ["price", "total"])
     def test_append_row_rejects_bool_for_float_fields(self, temp_dir, field):
