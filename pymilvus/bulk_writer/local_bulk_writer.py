@@ -112,7 +112,16 @@ class LocalBulkWriter(BulkWriter):
         _async = kwargs.get("_async", False)
         call_back = kwargs.get("call_back")
 
-        x = Thread(target=self._flush, args=(call_back,))
+        flush_error = None
+
+        def flush_sync():
+            nonlocal flush_error
+            try:
+                self._flush(call_back)
+            except Exception as exc:
+                flush_error = exc
+
+        x = Thread(target=self._flush, args=(call_back,)) if _async else Thread(target=flush_sync)
         logger.info(f"Flush thread begin, name: {x.name}")
         self._working_thread[x.name] = x
         x.start()
@@ -121,6 +130,8 @@ class LocalBulkWriter(BulkWriter):
             x.join()
 
         super().commit()  # reset the buffer size
+        if flush_error is not None:
+            raise flush_error
         logger.info(f"Commit done with async={_async}")
 
     def _flush(self, call_back: Optional[Callable] = None):
