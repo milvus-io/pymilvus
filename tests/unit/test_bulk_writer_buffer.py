@@ -6,6 +6,7 @@ from unittest.mock import patch
 
 import numpy as np
 import pyarrow as pa
+import pyarrow.parquet as pq
 import pytest
 from pymilvus.bulk_writer.buffer import Buffer
 from pymilvus.bulk_writer.constants import DYNAMIC_FIELD_NAME, BulkFileType
@@ -918,3 +919,37 @@ class TestBufferExtended:
 
         with pytest.raises(MilvusException, match="Test error message"):
             buffer._throw("Test error message")
+
+
+class TestBufferParquetNulls:
+    @pytest.fixture
+    def nullable_schema(self):
+        fields = [
+            FieldSchema(name="id", dtype=DataType.INT64, is_primary=True, auto_id=False),
+            FieldSchema(name="vector", dtype=DataType.FLOAT_VECTOR, dim=2),
+            FieldSchema(name="payload", dtype=DataType.JSON, nullable=True),
+            FieldSchema(name="n", dtype=DataType.INT64, nullable=True),
+        ]
+        return CollectionSchema(fields=fields)
+
+    def test_nullable_int64_keeps_values_above_2_53(self, nullable_schema, tmp_path):
+        big = 2**62 + 1
+        buffer = Buffer(nullable_schema, BulkFileType.PARQUET)
+        buffer.append_row({"id": 1, "vector": [0.1, 0.2], "payload": None, "n": big})
+        buffer.append_row({"id": 2, "vector": [0.3, 0.4], "payload": None, "n": None})
+        files = buffer.persist(str(tmp_path / "int64_precision"))
+        table = pq.read_table(files[0])
+        assert table.column("n").to_pylist() == [big, None]
+
+    def test_non_nullable_int64_keeps_its_arrow_type(self, tmp_path):
+        fields = [
+            FieldSchema(name="id", dtype=DataType.INT64, is_primary=True, auto_id=False),
+            FieldSchema(name="vector", dtype=DataType.FLOAT_VECTOR, dim=128),
+            FieldSchema(name="text", dtype=DataType.VARCHAR, max_length=512),
+        ]
+        buffer = Buffer(CollectionSchema(fields=fields), BulkFileType.PARQUET)
+        buffer.append_row({"id": 2**62 + 1, "vector": [0.1] * 128, "text": "a"})
+        files = buffer.persist(str(tmp_path / "int64_non_nullable"))
+        table = pq.read_table(files[0])
+        assert table.schema.field("id").type == pa.int64()
+        assert table.column("id").to_pylist() == [2**62 + 1]
