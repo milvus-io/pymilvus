@@ -63,7 +63,6 @@ TYPE_VALIDATOR = {
     and -9223372036854775808 <= x <= 9223372036854775807,
     DataType.FLOAT.name: lambda x: isinstance(x, float),
     DataType.DOUBLE.name: lambda x: isinstance(x, float),
-    DataType.VARCHAR.name: lambda x, max_len: isinstance(x, str) and len(x) <= max_len,
     DataType.TEXT.name: lambda x: isinstance(x, str),  # TEXT has no max_length limit
     DataType.JSON.name: lambda x: isinstance(x, (str, list, dict)),
     DataType.TIMESTAMPTZ.name: lambda x: isinstance(x, str),
