@@ -1,3 +1,8 @@
+"""Zilliz Cloud volume RESTful API wrappers.
+
+Zilliz Cloud only.
+"""
+
 import json
 import logging
 from typing import Optional

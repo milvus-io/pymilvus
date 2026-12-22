@@ -183,7 +183,7 @@ class TestAsyncGrpcHandlerIndex:
         mock_index = MagicMock()
         mock_index.field_name = "vector"
         mock_index.index_name = "test_index"
-        mock_index.params = []
+        mock_index.params = [MagicMock(key="params", value='{"nlist": 128}')]
         mock_index.total_rows = 100
         mock_index.indexed_rows = 100
         mock_index.pending_index_rows = 0
@@ -198,6 +198,7 @@ class TestAsyncGrpcHandlerIndex:
             mock_prepare.describe_index_request.return_value = MagicMock()
             result = await handler.describe_index("test_coll", "test_index")
             assert result is not None
+            assert result["params"] == {"nlist": 128}
 
     @pytest.mark.asyncio
     async def test_describe_index_not_found(self) -> None:

@@ -1,4 +1,7 @@
-"""Single-page LIST adapter. MinIO's public iterator hides continuation tokens."""
+"""Single-page LIST adapter for Zilliz Cloud volume uploads.
+
+MinIO's public iterator hides continuation tokens. Zilliz Cloud only.
+"""
 
 from __future__ import annotations
 

@@ -33,6 +33,7 @@ from pymilvus.client.types import (
 from pymilvus.exceptions import MilvusException, ParamError
 from pymilvus.grpc_gen import common_pb2, milvus_pb2
 from pymilvus.milvus_client.async_milvus_client import AsyncMilvusClientSession
+from pymilvus.orm.collection import Highlighter
 from pymilvus.orm.schema import StructFieldSchema
 
 
@@ -300,6 +301,26 @@ class TestAsyncMilvusClientNewFeatures:
         await client.search("test_collection", data=[[0.1, 0.2]], function_chains=chain)
 
         assert mock_handler.search.call_args.kwargs["function_chains"] is chain
+
+    @pytest.mark.asyncio
+    async def test_search_passes_highlighter(self, client_and_handler):
+        """Test search method accepts and forwards highlighter parameter"""
+        sig = inspect.signature(AsyncMilvusClient.search)
+        assert "highlighter" in sig.parameters
+        assert sig.parameters["highlighter"].default is None
+
+        client, mock_handler = client_and_handler
+        mock_handler.search = AsyncMock(return_value=[[{"id": 1, "distance": 0.1}]])
+        mock_highlighter = MagicMock(spec=Highlighter)
+
+        result = await client.search(
+            "test_collection",
+            data=[[0.1, 0.2]],
+            highlighter=mock_highlighter,
+        )
+
+        assert result == [[{"id": 1, "distance": 0.1}]]
+        assert mock_handler.search.call_args.kwargs["highlighter"] is mock_highlighter
 
     @pytest.mark.asyncio
     async def test_hybrid_search_with_function_ranker(self, client_and_handler):
@@ -773,11 +794,23 @@ class TestAsyncMilvusClientNewFeatures:
             )
 
     @pytest.mark.asyncio
-    async def test_add_collection_struct_field(self, client_and_handler):
+    @pytest.mark.parametrize(
+        "mapping_kwargs, expected_mapping",
+        [
+            ({}, "template_source"),
+            ({"external_field": "source_metadata"}, "source_metadata"),
+            ({"external_field": ""}, ""),
+        ],
+    )
+    async def test_add_collection_struct_field(
+        self, client_and_handler, mapping_kwargs, expected_mapping
+    ):
         """Test adding nullable struct field calls connection handler."""
         client, mock_handler = client_and_handler
         mock_handler.add_collection_struct_field = AsyncMock()
-        struct_schema = StructFieldSchema(description="schema desc")
+        struct_schema = client.create_struct_field_schema(
+            description="schema desc", external_field="template_source"
+        )
         struct_schema.add_field("score", DataType.FLOAT)
 
         await client.add_collection_struct_field(
@@ -788,6 +821,7 @@ class TestAsyncMilvusClientNewFeatures:
             desc="field desc",
             mmap_enabled=True,
             warmup={"policy": "async"},
+            **mapping_kwargs,
         )
 
         mock_handler.add_collection_struct_field.assert_awaited_once()
@@ -798,6 +832,9 @@ class TestAsyncMilvusClientNewFeatures:
         assert added_schema.description == "field desc"
         assert added_schema.params["mmap_enabled"] is True
         assert added_schema.params["warmup"] == {"policy": "async"}
+
+        assert added_schema.external_field == expected_mapping
+        assert struct_schema.external_field == "template_source"
 
     @pytest.mark.parametrize(
         "uri, db_name, expected_db_name",
@@ -895,6 +932,7 @@ class TestAsyncMilvusClientSession:
             ("search", ("col",), {"data": [[0.1, 0.2]]}),
             ("hybrid_search", ("col", [], MagicMock()), {"limit": 10}),
             ("query", ("col",), {"filter": "id > 0"}),
+            ("query_iterator", ("col",), {"filter": "id > 0", "batch_size": 2}),
             ("get", ("col", [1, 2]), {"output_fields": ["id"]}),
         ],
     )
@@ -916,12 +954,13 @@ class TestAsyncMilvusClientSession:
             assert call_kwargs[key] == value
 
     @pytest.mark.asyncio
-    async def test_closed_session_rejects_dql_methods(self):
+    @pytest.mark.parametrize("method", ["query", "query_iterator"])
+    async def test_closed_session_rejects_dql_methods(self, method):
         session = AsyncMilvusClientSession(MagicMock(), "in07-xxx")
         await session.close()
 
         with pytest.raises(MilvusException, match="session is closed"):
-            await session.query("col", filter="id > 0")
+            await getattr(session, method)("col", filter="id > 0")
 
 
 class TestSimpleDelegation:
