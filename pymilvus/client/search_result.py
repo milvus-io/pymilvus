@@ -203,6 +203,22 @@ class HybridHits(list):
         self._vector_decoders = None
         self.has_materialized = True
 
+    def sort(self, *args, **kwargs):
+        self.materialize()
+        return super().sort(*args, **kwargs)
+
+    def reverse(self):
+        self.materialize()
+        super().reverse()
+
+    def pop(self, index: int = -1):
+        self.materialize()
+        return super().pop(index)
+
+    def __reversed__(self):
+        self.materialize()
+        return super().__reversed__()
+
     __repr__ = __str__
 
 
