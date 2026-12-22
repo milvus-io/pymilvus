@@ -344,6 +344,10 @@ class Buffer:
                             np.frombuffer(val, dtype=NUMPY_TYPE_CREATOR[field_schema.dtype.name])
                         )
                 data[k] = arr
+            elif field_schema.dtype == DataType.INT64:
+                # pandas infers float64 for a list holding None, which loses
+                # precision above 2**53; the nullable dtype stays int64
+                data[k] = pd.array(v, dtype="Int64")
             else:
                 data[k] = v
 
