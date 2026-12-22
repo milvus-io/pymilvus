@@ -1,3 +1,8 @@
+"""Zilliz Cloud volume bulk writer.
+
+Zilliz Cloud only.
+"""
+
 import logging
 from pathlib import Path
 from typing import Any, Dict, List, Optional
