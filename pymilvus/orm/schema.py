@@ -11,14 +11,13 @@
 # the License.
 
 import copy
-import json
 from typing import Any, Dict, List, Optional, Union
 
 import pandas as pd
 from pandas.api.types import is_list_like, is_scalar
 
 from pymilvus.client.types import FunctionType, HighlightType
-from pymilvus.client.utils import convert_struct_fields_to_user_format
+from pymilvus.client.utils import convert_struct_fields_to_user_format, dumps_json
 from pymilvus.decorators import warn_deprecated_namespace
 from pymilvus.exceptions import (
     AutoIDException,
@@ -618,9 +617,7 @@ class FieldSchema:
 
         for key in ["analyzer_params", "multi_analyzer_params"]:
             if key in self._kwargs and isinstance(self._kwargs[key], dict):
-                self._kwargs[key] = json.dumps(
-                    self._kwargs[key], ensure_ascii=False, separators=(",", ":")
-                )
+                self._kwargs[key] = dumps_json(self._kwargs[key], key)
 
         self._parse_type_params()
         self.is_function_output = False

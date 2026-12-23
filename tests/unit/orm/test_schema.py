@@ -392,6 +392,11 @@ class TestFieldSchemaTypeParams:
         )
         assert field._kwargs["analyzer_params"] == '{"type":"standard"}'
 
+    def test_analyzer_params_dict_rejects_infinity(self):
+        params = {"tokenizer": "standard", "filter": [{"type": "length", "max": float("inf")}]}
+        with pytest.raises(ParamError, match="analyzer_params must be valid JSON"):
+            FieldSchema("text", DataType.VARCHAR, max_length=1000, analyzer_params=params)
+
     def test_text_accepts_text_type_params_without_max_length(self):
         """Test TEXT can carry analyzer params without requiring max_length."""
         field = FieldSchema("text", DataType.TEXT, analyzer_params={"type": "standard"})
