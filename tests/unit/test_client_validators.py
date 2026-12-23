@@ -152,6 +152,9 @@ def test_is_legal_dimension(value, expected):
         ([1, "a"], False),
         ([np.int64(1), np.int64(2)], True),
         ([2**64], False),
+        ([1.5], False),
+        ([None], False),
+        ([np.bool_(True)], False),
     ],
 )
 def test_is_legal_ids(value, expected):
