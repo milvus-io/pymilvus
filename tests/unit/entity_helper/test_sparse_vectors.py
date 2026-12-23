@@ -201,6 +201,11 @@ class TestEntityHelperSparse:
             "{key: value}",  # unquoted keys
             "undefined",
             "{,}",
+            '{"a": NaN}',
+            '{"a": Infinity}',
+            '{"a": -Infinity}',
+            "NaN",
+            "Infinity",
         ],
     )
     def test_convert_to_json_string_invalid(self, invalid_json_string: str):
@@ -252,8 +257,7 @@ class TestEntityHelperSparse:
                 result = {"id_" + str(i): result}
             return result
 
-        # Test with 512 levels (tests fallback from orjson to standard json library)
-        # orjson fails at ~500 levels, so 512 will trigger fallback to json.dumps
+        # Test with 512 nested levels using the standard json library
         deep_dict = create_deep_dict(512)
 
         # Should not raise RecursionError
@@ -267,6 +271,37 @@ class TestEntityHelperSparse:
             assert f"id_{i}" in current, f"Missing key id_{i} at depth {512 - i + 1}"
             current = current[f"id_{i}"]
         assert current == {"id_0": "-501"}, "Final nested value mismatch"
+
+    def test_convert_to_json_compact_utf8(self):
+        """Test JSON conversion emits compact UTF-8 bytes without ASCII escaping"""
+        result = entity_helper.convert_to_json({"名称": "向量", "ok": True})
+        assert result == '{"名称":"向量","ok":true}'.encode()
+
+    def test_convert_to_json_non_finite_floats(self):
+        """Test NaN/Infinity floats and numpy arrays normalize to RFC 8259 null"""
+        obj = {
+            "nan": float("nan"),
+            "inf": float("inf"),
+            "ninf": float("-inf"),
+            "np_nan": np.float32("nan"),
+            "np_inf": np.float64("inf"),
+            "arr": np.array([[1.0, np.nan], [np.inf, -np.inf]]),
+            "scalar_arr": np.array(np.nan),
+            "tup": (1.5, float("nan")),
+        }
+        result = entity_helper.convert_to_json(obj)
+        assert b"NaN" not in result
+        assert b"Infinity" not in result
+        assert json.loads(result) == {
+            "nan": None,
+            "inf": None,
+            "ninf": None,
+            "np_nan": None,
+            "np_inf": None,
+            "arr": [[1.0, None], [None, None]],
+            "scalar_arr": None,
+            "tup": [1.5, None],
+        }
 
     def test_pack_field_value_to_field_data(self):
         """Test packing field values into field data protobuf"""

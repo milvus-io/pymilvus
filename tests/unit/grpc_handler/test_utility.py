@@ -1,12 +1,21 @@
 """Tests for GrpcHandler utility operations."""
 
+import logging
 from itertools import count
 from unittest.mock import MagicMock, patch
 
 import pytest
-from pymilvus import AnnSearchRequest, RRFRanker
+from pymilvus import (
+    AnnSearchRequest,
+    CompactionTaskState,
+    CompactionType,
+    RRFRanker,
+    SegmentState,
+)
 from pymilvus.client.cache import GlobalCache
-from pymilvus.exceptions import AmbiguousIndexName, MilvusException
+from pymilvus.client.call_context import CallContext
+from pymilvus.client.types import CancelRequestsResult, ListRunningRequestsResult, RunningRequest
+from pymilvus.exceptions import AmbiguousIndexName, MilvusException, ParamError
 from pymilvus.grpc_gen import common_pb2
 from pymilvus.grpc_gen import milvus_pb2 as milvus_types
 
@@ -58,6 +67,118 @@ class TestGrpcHandlerUtilityOps:
         handler._stub.GetCompactionStateWithPlans.return_value = mock_resp
         result = handler.get_compaction_plans(123)
         assert result is not None
+
+    def test_get_compaction_tasks(self, handler):
+        handler._stub.GetCompactionStateWithPlans.return_value = (
+            milvus_types.GetCompactionPlansResponse(
+                status=common_pb2.Status(error_code=common_pb2.Success),
+                state=common_pb2.Completed,
+                mergeInfos=[
+                    milvus_types.CompactionMergeInfo(
+                        sources=[1, 2],
+                        target=3,
+                        plan_id=10,
+                        trigger_id=20,
+                        collection_id=30,
+                        partition_id=40,
+                        channel="ch",
+                        type=common_pb2.CompactionTypeMix,
+                        state=common_pb2.CompactionTaskStateCleaned,
+                        failure_reason="DataNode reported compaction failure",
+                        targets=[3, 4],
+                    ),
+                    milvus_types.CompactionMergeInfo(sources=[5, 6], target=-1),
+                    milvus_types.CompactionMergeInfo(sources=[7, 8], target=9),
+                ],
+            )
+        )
+        result = handler.get_compaction_tasks("coll", context=CallContext(db_name="test_db"))
+        request = handler._stub.GetCompactionStateWithPlans.call_args.args[0]
+        metadata = handler._stub.GetCompactionStateWithPlans.call_args.kwargs["metadata"]
+        assert request.db_name == ""
+        assert ("dbname", "test_db") in metadata
+        assert request.collection_name == "coll"
+        assert result.collection_name == "coll"
+        assert result.plans[0].task_id == 10
+        assert result.plans[0].targets == [3, 4]
+        assert result.plans[0].state is CompactionTaskState.Cleaned
+        assert result.plans[0].compaction_type is CompactionType.MixCompaction
+        assert result.plans[0].failure_reason == "DataNode reported compaction failure"
+        assert result.plans[1].targets == []
+        assert result.plans[1].state is CompactionTaskState.Unknown
+        assert result.plans[1].compaction_type is CompactionType.UndefinedCompaction
+        assert result.plans[2].targets == [9]
+
+    @pytest.mark.parametrize("by_collection", [False, True])
+    @pytest.mark.parametrize(
+        "task_type,expected_type",
+        [
+            (0, CompactionType.UndefinedCompaction),
+            (2, CompactionType.MergeCompaction),
+            (3, CompactionType.MixCompaction),
+            (4, CompactionType.SingleCompaction),
+            (5, CompactionType.MinorCompaction),
+            (6, CompactionType.MajorCompaction),
+            (7, CompactionType.Level0DeleteCompaction),
+            (8, CompactionType.ClusteringCompaction),
+            (9, CompactionType.SortCompaction),
+            (10, CompactionType.PartitionKeySortCompaction),
+            (11, CompactionType.ClusteringPartitionKeySortCompaction),
+            (12, CompactionType.BumpSchemaVersionCompaction),
+            (99, CompactionType.UndefinedCompaction),
+        ],
+    )
+    @pytest.mark.parametrize(
+        "task_state,expected_state",
+        [
+            (0, CompactionTaskState.Unknown),
+            (1, CompactionTaskState.Executing),
+            (2, CompactionTaskState.Pipelining),
+            (3, CompactionTaskState.Completed),
+            (4, CompactionTaskState.Failed),
+            (5, CompactionTaskState.Timeout),
+            (6, CompactionTaskState.Analyzing),
+            (7, CompactionTaskState.Indexing),
+            (8, CompactionTaskState.Cleaned),
+            (9, CompactionTaskState.MetaSaved),
+            (10, CompactionTaskState.Statistic),
+            (99, CompactionTaskState.Unknown),
+        ],
+    )
+    def test_compaction_enum_wire_roundtrip(
+        self, handler, by_collection, task_type, expected_type, task_state, expected_state
+    ):
+        response = milvus_types.GetCompactionPlansResponse(
+            status=common_pb2.Status(error_code=common_pb2.Success),
+            state=common_pb2.Completed,
+            mergeInfos=[
+                milvus_types.CompactionMergeInfo(
+                    plan_id=10,
+                    sources=[1, 2],
+                    target=3,
+                    targets=[3, 4],
+                    type=task_type,
+                    state=task_state,
+                    failure_reason="retained failure reason",
+                )
+            ],
+        )
+        # Exercise the real enum wire types, not mocked string attributes.
+        handler._stub.GetCompactionStateWithPlans.return_value = (
+            milvus_types.GetCompactionPlansResponse.FromString(response.SerializeToString())
+        )
+        result = (
+            handler.get_compaction_tasks("coll")
+            if by_collection
+            else handler.get_compaction_plans(123)
+        )
+        assert result.state.name == "Completed"
+        assert result.plans[0].compaction_type is expected_type
+        assert result.plans[0].state is expected_state
+        assert result.plans[0].failure_reason == "retained failure reason"
+        assert result.plans[0].sources == [1, 2]
+        assert result.plans[0].targets == [3, 4]
+        assert result.plans[0].target == 3
 
     def test_get_server_version(self, handler):
         handler._stub.GetVersion.return_value = make_response(version="v2.4.0")
@@ -182,14 +303,39 @@ class TestGrpcHandlerSegmentOps:
     def test_get_query_segment_info(self, handler):
         mock_seg = MagicMock(segmentID=1, collectionID=100)
         handler._stub.GetQuerySegmentInfo.return_value = make_response(infos=[mock_seg])
-        handler.get_query_segment_info("coll")
+        handler.get_query_segment_info("coll", context=CallContext(db_name="test_db"))
         handler._stub.GetQuerySegmentInfo.assert_called_once()
+        request = handler._stub.GetQuerySegmentInfo.call_args.args[0]
+        metadata = handler._stub.GetQuerySegmentInfo.call_args.kwargs["metadata"]
+        assert request.dbName == ""
+        assert ("dbname", "test_db") in metadata
 
     def test_get_persistent_segment_infos(self, handler):
         mock_seg = MagicMock(segmentID=1, num_rows=1000)
         handler._stub.GetPersistentSegmentInfo.return_value = make_response(infos=[mock_seg])
-        handler.get_persistent_segment_infos("coll")
+        handler.get_persistent_segment_infos(
+            "coll",
+            states=[SegmentState.Growing, SegmentState.Dropped],
+            context=CallContext(db_name="test_db"),
+        )
         handler._stub.GetPersistentSegmentInfo.assert_called_once()
+        request = handler._stub.GetPersistentSegmentInfo.call_args.args[0]
+        metadata = handler._stub.GetPersistentSegmentInfo.call_args.kwargs["metadata"]
+        assert request.dbName == ""
+        assert ("dbname", "test_db") in metadata
+        assert list(request.states) == [
+            common_pb2.SegmentState.Growing,
+            common_pb2.SegmentState.Dropped,
+        ]
+
+    @pytest.mark.parametrize(
+        "states", ["Flushed", iter([SegmentState.Dropped]), [], ["Dropped"], [6], [True]]
+    )
+    def test_get_persistent_segment_infos_rejects_invalid_states_before_rpc(self, handler, states):
+        with pytest.raises(ParamError):
+            handler.get_persistent_segment_infos("coll", states=states)
+
+        handler._stub.GetPersistentSegmentInfo.assert_not_called()
 
 
 class TestGrpcHandlerImportExport:
@@ -600,3 +746,162 @@ class TestGrpcHandlerFileResource:
         result = handler.list_file_resources()
         assert len(result) == 1
         handler._stub.ListFileResources.assert_called_once()
+
+
+def _running_request_info(request_id: str, **overrides) -> milvus_types.RunningRequestInfo:
+    values = {
+        "request_id": request_id,
+        "proxy_id": 5,
+        "type": "Search",
+        "db_name": "default",
+        "collection_name": "c1",
+        "user": "alice",
+        "client_addr": "10.0.0.1:5000",
+        "nq": 10,
+        "topk": 100,
+        "expr": "id > 0",
+        "start_time_ms": 1700000000000,
+        "queued_ms": 3,
+        "elapsed_ms": 2500,
+        "state": "Running",
+        "task_ids": [11, 12],
+        "trace_id": "abc",
+        "cancellable": True,
+    }
+    values.update(overrides)
+    return milvus_types.RunningRequestInfo(**values)
+
+
+def _node_result(node_id: int, ok: bool = True, unimplemented: bool = False, reason: str = ""):
+    status = common_pb2.Status(code=0 if ok else 1, reason=reason)
+    return milvus_types.RunningRequestNodeResult(
+        node_id=node_id, status=status, unimplemented=unimplemented
+    )
+
+
+class TestGrpcHandlerRunningRequests:
+    """Tests for list_running_requests / cancel_requests."""
+
+    def test_list_running_requests_passes_filters(self, handler):
+        handler._stub.ListRunningRequests.return_value = milvus_types.ListRunningRequestsResponse(
+            status=common_pb2.Status(code=0)
+        )
+        result = handler.list_running_requests(
+            db_name="db1", collection_name="c1", user="alice", min_elapsed_ms=200
+        )
+        assert isinstance(result, ListRunningRequestsResult)
+        assert result.requests == []
+        assert result.node_results == []
+        # No per-proxy results: completeness cannot be confirmed.
+        assert not result.complete
+        req = handler._stub.ListRunningRequests.call_args.args[0]
+        assert req.db_name == "db1"
+        assert req.collection_name == "c1"
+        assert req.user == "alice"
+        assert req.min_elapsed_ms == 200
+
+    def test_list_running_requests_converts_rows(self, handler):
+        handler._stub.ListRunningRequests.return_value = milvus_types.ListRunningRequestsResponse(
+            status=common_pb2.Status(code=0),
+            requests=[
+                _running_request_info("25-to03zu-1"),
+                _running_request_info("25-to03zu-2", state="Canceling"),
+            ],
+            node_results=[_node_result(5)],
+        )
+        result = handler.list_running_requests()
+        assert [r.request_id for r in result.requests] == ["25-to03zu-1", "25-to03zu-2"]
+        assert [n.node_id for n in result.node_results] == [5]
+        assert result.complete
+        first = result.requests[0]
+        assert isinstance(first, RunningRequest)
+        assert first.proxy_id == 5
+        assert first.type == "Search"
+        assert first.collection_name == "c1"
+        assert first.user == "alice"
+        assert first.client_addr == "10.0.0.1:5000"
+        assert (first.nq, first.topk) == (10, 100)
+        assert first.expr == "id > 0"
+        assert (first.start_time_ms, first.queued_ms, first.elapsed_ms) == (1700000000000, 3, 2500)
+        assert first.task_ids == [11, 12]
+        assert first.trace_id == "abc"
+        assert first.cancellable is True
+        assert result.requests[1].state == "Canceling"
+        assert first.to_dict()["request_id"] == "25-to03zu-1"
+
+    def test_list_running_requests_reports_unanswered_proxy(self, handler, caplog, monkeypatch):
+        handler._stub.ListRunningRequests.return_value = milvus_types.ListRunningRequestsResponse(
+            status=common_pb2.Status(code=0),
+            requests=[_running_request_info("25-to03zu-1")],
+            node_results=[
+                _node_result(5),
+                _node_result(6, ok=False, reason="deadline exceeded"),
+                _node_result(7, ok=False, unimplemented=True, reason="unimplemented"),
+            ],
+        )
+        # pymilvus loggers do not propagate to the root logger, so attach caplog directly.
+        monkeypatch.setattr(
+            logging.getLogger("pymilvus.client.types"), "handlers", [caplog.handler]
+        )
+        with caplog.at_level(logging.WARNING, logger="pymilvus.client.types"):
+            result = handler.list_running_requests()
+        assert [r.request_id for r in result.requests] == ["25-to03zu-1"]
+        assert not result.complete
+        by_node = {n.node_id: n for n in result.node_results}
+        assert by_node[5].answered and by_node[5].error is None
+        assert not by_node[6].answered and "deadline exceeded" in by_node[6].error
+        assert not by_node[6].unimplemented
+        assert not by_node[7].answered and by_node[7].unimplemented
+        assert "unanswered=[6, 7]" in repr(result)
+        messages = [rec.getMessage() for rec in caplog.records]
+        assert any("proxy 6 did not answer" in m and "deadline exceeded" in m for m in messages)
+        assert any("proxy 7 did not answer" in m and "not implemented" in m for m in messages)
+        assert not any("proxy 5" in m for m in messages)
+
+    def test_list_running_requests_raises_on_error_status(self, handler):
+        handler._stub.ListRunningRequests.return_value = milvus_types.ListRunningRequestsResponse(
+            status=common_pb2.Status(code=65535, reason="permission denied")
+        )
+        with pytest.raises(MilvusException) as exc_info:
+            handler.list_running_requests()
+        assert exc_info.value.code == 65535
+        assert "permission denied" in exc_info.value.message
+        handler._stub.ListRunningRequests.assert_called_once()
+
+    def test_cancel_requests_sorts_ids(self, handler):
+        handler._stub.CancelRequests.return_value = milvus_types.CancelRequestsResponse(
+            status=common_pb2.Status(code=0),
+            canceled=[_running_request_info("25-to03zu-1", state="Running")],
+            not_found=["25-to03zu-2"],
+            undetermined=["25-to03zu-3"],
+            node_results=[_node_result(5), _node_result(6, ok=False, reason="unreachable")],
+        )
+        result = handler.cancel_requests(
+            ["25-to03zu-1", "25-to03zu-2", "25-to03zu-3"], reason="too slow", user="alice"
+        )
+        req = handler._stub.CancelRequests.call_args.args[0]
+        assert list(req.request_ids) == ["25-to03zu-1", "25-to03zu-2", "25-to03zu-3"]
+        assert req.reason == "too slow"
+        assert req.user == "alice"
+        assert isinstance(result, CancelRequestsResult)
+        assert [r.request_id for r in result.canceled] == ["25-to03zu-1"]
+        assert result.canceled[0].state == "Running"
+        assert result.not_found == ["25-to03zu-2"]
+        assert result.undetermined == ["25-to03zu-3"]
+        assert [(n.node_id, n.answered) for n in result.node_results] == [(5, True), (6, False)]
+        assert result.node_results[1].error == "unreachable"
+
+    def test_cancel_requests_rejects_empty_ids_before_rpc(self, handler):
+        with pytest.raises(ParamError):
+            handler.cancel_requests([])
+        handler._stub.CancelRequests.assert_not_called()
+
+    def test_cancel_requests_raises_on_error_status(self, handler):
+        handler._stub.CancelRequests.return_value = milvus_types.CancelRequestsResponse(
+            status=common_pb2.Status(code=65535, reason="permission denied")
+        )
+        with pytest.raises(MilvusException) as exc_info:
+            handler.cancel_requests(["25-to03zu-1"])
+        assert exc_info.value.code == 65535
+        assert "permission denied" in exc_info.value.message
+        handler._stub.CancelRequests.assert_called_once()

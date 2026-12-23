@@ -7,7 +7,6 @@ from unittest import mock
 from unittest.mock import MagicMock, patch
 
 import numpy as np
-import orjson
 import pytest
 from pymilvus.client import entity_helper
 from pymilvus.client.entity_helper import (
@@ -18,7 +17,7 @@ from pymilvus.client.entity_helper import (
     pack_field_value_to_field_data,
 )
 from pymilvus.client.types import DataType
-from pymilvus.exceptions import DataNotMatchException, ParamError
+from pymilvus.exceptions import DataNotMatchException, MilvusException, ParamError
 from pymilvus.grpc_gen import schema_pb2 as schema_types
 
 
@@ -88,9 +87,8 @@ class TestEntityHelperEdgeCases:
             sa_field.struct_arrays.fields.add().CopyFrom(arr_field)
             sa_field.struct_arrays.fields.add().CopyFrom(vec_field)
 
-            result = extract_struct_array_from_column_data(sa_field.struct_arrays, 0)
-            assert len(result) == 2
-            assert result[1]["vec"] is None
+            with pytest.raises(MilvusException, match="inconsistent element lengths"):
+                extract_struct_array_from_column_data(sa_field.struct_arrays, 0)
 
     # Tests from TestJsonStrInput
     def test_json_str_input_valid(self):
@@ -200,7 +198,7 @@ class TestEntityHelperEdgeCases:
 
     # Regression tests for GH-2917: pathlib.Path values (e.g. WindowsPath,
     # PosixPath, or the pure variants) in a JSON/dynamic field used to raise
-    # a raw, unhelpful orjson TypeError ("Type is not JSON serializable: ...")
+    # a raw, unhelpful TypeError from the JSON serializer
     # instead of being handled like the other leaf types (numpy scalars,
     # etc.) that convert_to_json already normalizes before serialization.
     def test_json_with_windows_path(self):
@@ -220,7 +218,7 @@ class TestEntityHelperEdgeCases:
         """
         p = pathlib.Path("tmp") / "foo" / "bar.txt"
         result = convert_to_json({"path": p})
-        assert result == orjson.dumps({"path": str(p)})
+        assert result == json.dumps({"path": str(p)}, separators=(",", ":")).encode()
 
     def test_json_with_nested_path_values(self):
         """Path values nested in lists/dicts are converted, not just top-level"""
@@ -233,10 +231,8 @@ class TestEntityHelperEdgeCases:
         assert result == b'{"paths":["/a","/b"],"meta":{"p":"/x/y"}}'
 
     def test_json_with_path_nested_in_tuple(self):
-        """PR review (yhmo): preprocess_numpy_types previously only descended
-        into dict/list, so a PathLike inside a tuple (which orjson also
-        accepts as a JSON array) was left unconverted and still raised
-        TypeError. Tuples must be traversed too."""
+        """PR review (yhmo): a PathLike inside a tuple must be converted too,
+        since tuples are serialized as JSON arrays."""
 
         result = convert_to_json({"paths": (pathlib.PurePosixPath("/a"),)})
         assert result == b'{"paths":["/a"]}'
@@ -244,7 +240,7 @@ class TestEntityHelperEdgeCases:
     def test_json_with_bytes_returning_pathlike(self):
         """PR review (yhmo): os.PathLike.__fspath__() is allowed to return
         bytes, not just str. os.fspath() would leave that as raw bytes,
-        which orjson still can't serialize; os.fsdecode() must be used to
+        which json still can't serialize; os.fsdecode() must be used to
         normalize to text."""
 
         class BytesPath(os.PathLike):
@@ -255,12 +251,8 @@ class TestEntityHelperEdgeCases:
         assert result == b'{"p":"/tmp/bytes-path"}'
 
     def test_json_with_deeply_nested_uuid(self):
-        """PR review (shashvat-singham): convert_to_json falls back to stdlib
-        json past orjson's recursion limit (~500 levels), and stdlib json has
-        no native UUID support. Unlike PathLike, UUID previously had no
-        conversion branch in preprocess_numpy_types and relied on orjson's
-        native UUID support, so a UUID nested past that depth still raised
-        the raw TypeError this function exists to avoid."""
+        """PR review (shashvat-singham): json has no native UUID support, so a
+        UUID must be converted at any nesting depth."""
 
         def nest(leaf, depth):
             o = leaf
@@ -270,9 +262,7 @@ class TestEntityHelperEdgeCases:
 
         u = uuid.uuid4()
         result = convert_to_json(nest(u, 600))
-        # >500 levels overflows orjson's recursion limit, so convert_to_json
-        # falls back to stdlib json for serialization.
-        assert result == json.dumps(nest(str(u), 600)).encode()
+        assert result == json.dumps(nest(str(u), 600), separators=(",", ":")).encode()
 
     def test_entity_to_field_data_varchar_uuid_and_pathlike(self):
         """GH-2917 end-to-end: a column of uuid.UUID/PathLike values for a
@@ -472,8 +462,8 @@ class TestEntityHelperCoverage:
             entity_helper.convert_to_json({1: "v"})
 
         # non-string key in parsed json string
-        # Mock orjson.loads to return a dict with non-string keys from a string input
-        with mock.patch("pymilvus.client.entity_helper.orjson.loads", return_value={1: "v"}):
+        # Mock json.loads to return a dict with non-string keys from a string input
+        with mock.patch("pymilvus.client.entity_helper.json.loads", return_value={1: "v"}):
             with pytest.raises(DataNotMatchException, match="Invalid JSON string"):
                 entity_helper.convert_to_json('{"1": "v"}')
 

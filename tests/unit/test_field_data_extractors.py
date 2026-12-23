@@ -1,9 +1,10 @@
+import json
 import struct
 from types import SimpleNamespace
 
-import orjson
 import pytest
 from pymilvus.client.field_data_extractors import (
+    VectorFieldDecoder,
     array_cell_length,
     decode_array_value,
     decode_cell,
@@ -64,7 +65,7 @@ def _vector_field(dtype, name, dim, data, valid_data=None):
 
 def test_decode_scalar_json_and_array_cells():
     scalar = _scalar_field(DataType.TEXT, "text", ["a", "b"], valid_data=[True, False])
-    json_field = _scalar_field(DataType.JSON, "json", [orjson.dumps({"x": 1})])
+    json_field = _scalar_field(DataType.JSON, "json", [json.dumps({"x": 1}).encode()])
     array_field = schema_pb2.FieldData(type=DataType.ARRAY, field_name="array")
     array_field.scalars.array_data.element_type = DataType.INT32
     array_field.scalars.array_data.data.append(
@@ -123,6 +124,11 @@ def test_decode_dense_vector_cells_from_type_info_widths(
 
     assert dense_vector_width(dtype, dim) == expected_width
     assert decode_cell(field, 1) == expected
+    assert list(VectorFieldDecoder(field).iter_range(1, 2)) == [expected]
+
+    field.valid_data.extend([True, False, True, True])
+    # Nullable payloads contain only physical rows; the final row is truncated.
+    assert list(VectorFieldDecoder(field).iter_range(1, 4)) == [None, expected, None]
 
 
 def test_decode_dense_vector_cell_wraps_byte_vectors_when_requested():
@@ -172,6 +178,20 @@ def test_decode_nullable_sparse_vector_cell_uses_physical_index():
     assert decode_cell(field, 0) == {1: pytest.approx(0.5)}
     assert decode_cell(field, 1) is None
     assert decode_cell(field, 2) == {5: pytest.approx(0.8)}
+    assert list(VectorFieldDecoder(field).iter_range(1, 3)) == [None, {5: pytest.approx(0.8)}]
+
+
+@pytest.mark.parametrize("validity", [[], [False, False]])
+def test_vector_range_defers_dimension_validation_until_a_present_row(validity):
+    field = _vector_field(DataType.BINARY_VECTOR, "vector", 7, b"", valid_data=validity)
+    end = len(validity)
+
+    assert list(VectorFieldDecoder(field).iter_range(0, end)) == [None] * end
+    assert list(VectorFieldDecoder(field).iter_range(end, end)) == []
+
+    field.valid_data.append(True)
+    with pytest.raises(ParamError, match="multiple of 8"):
+        list(VectorFieldDecoder(field).iter_range(0, end + 1))
 
 
 def test_decode_array_of_vector_cell_splits_rows():
@@ -240,7 +260,8 @@ def test_vector_array_helpers_handle_empty_and_zero_width_rows():
 
     zero_dim = schema_pb2.VectorField(dim=0, float_vector=schema_pb2.FloatArray(data=[1.0]))
 
-    assert vector_array_length(zero_dim, DataType.FLOAT_VECTOR) == 0
+    with pytest.raises(MilvusException, match="Vector Array has no dimension"):
+        vector_array_length(zero_dim, DataType.FLOAT_VECTOR)
     assert decode_vector_array_value(zero_dim, DataType.FLOAT_VECTOR, 0) is None
 
 

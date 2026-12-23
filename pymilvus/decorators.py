@@ -6,7 +6,7 @@ import logging
 import time
 import traceback
 import warnings
-from typing import Any, Callable, Optional, Set
+from typing import Any, Callable, Optional, Set, TypeVar, cast
 
 import grpc
 
@@ -145,6 +145,34 @@ class PyMilvusDeprecationWarning(FutureWarning):
     """Warning category for PyMilvus APIs with a scheduled removal."""
 
 
+def _external_stacklevel() -> int:
+    """Return stacklevel for the caller's warnings.warn() to point outside pymilvus."""
+    frame = inspect.currentframe()
+    if frame is None:
+        return 2
+    frame = frame.f_back
+    level = 1
+    try:
+        while frame is not None:
+            module = frame.f_globals.get("__name__", "")
+            if module != "pymilvus" and not module.startswith("pymilvus."):
+                return level
+            frame = frame.f_back
+            level += 1
+        return 2
+    finally:
+        del frame
+
+
+def warn_deprecated_namespace(param_name: str = "namespace") -> None:
+    warnings.warn(
+        f"`{param_name}` is deprecated because the collection namespace feature "
+        "has been removed from Milvus and is no longer supported.",
+        category=PyMilvusDeprecationWarning,
+        stacklevel=_external_stacklevel(),
+    )
+
+
 def warn_deprecated(
     api_name: str,
     replacement: str = "MilvusClient",
@@ -152,8 +180,7 @@ def warn_deprecated(
     reason: str = "is an ORM-style PyMilvus API",
 ) -> None:
     warnings.warn(
-        f"`{api_name}` {reason} and will be removed in PyMilvus 3.1. "
-        f"Use `{replacement}` instead.",
+        f"`{api_name}` {reason} and will be removed in PyMilvus 3.1. Use `{replacement}` instead.",
         category=PyMilvusDeprecationWarning,
         stacklevel=stacklevel,
     )
@@ -278,14 +305,17 @@ IGNORE_RETRY_CODES = (
 )
 
 
+_F = TypeVar("_F", bound=Callable[..., Any])
+
+
 def retry_on_rpc_failure(
     *,
     retry_times: int = 75,
     initial_back_off: float = 0.01,
     max_back_off: float = 3,
     back_off_multiplier: int = 3,
-):
-    def wrapper(func: Any):
+) -> Callable[[_F], _F]:
+    def wrapper(func: Callable):
         if inspect.iscoroutinefunction(func):
 
             @functools.wraps(func)
@@ -461,7 +491,7 @@ def retry_on_rpc_failure(
 
         return handler
 
-    return wrapper
+    return cast("Callable[[_F], _F]", wrapper)
 
 
 def _log_rpc_error(inner_name: str, label: str, msg: str, start_ts: float):
@@ -474,7 +504,7 @@ def _log_rpc_error(inner_name: str, label: str, msg: str, start_ts: float):
     )
 
 
-def error_handler(func_name: str = ""):
+def error_handler(func_name: str = "") -> Callable[[_F], _F]:
     def wrapper(func: Callable):
         if inspect.iscoroutinefunction(func):
             inner_name = func_name or func.__name__
@@ -541,7 +571,7 @@ def error_handler(func_name: str = ""):
 
         return handler
 
-    return wrapper
+    return cast("Callable[[_F], _F]", wrapper)
 
 
 def tracing_request():

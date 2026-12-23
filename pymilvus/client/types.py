@@ -1,6 +1,6 @@
 import logging
 import time
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass, field
 from enum import IntEnum
 from typing import Any, ClassVar, Dict, List, Optional, TypeVar, Union
 
@@ -133,6 +133,70 @@ class DataType(IntEnum):
 
     def __str__(self) -> str:
         return str(self.value)
+
+
+class _ProtoIntEnum(IntEnum):
+    @classmethod
+    def _missing_(cls, value: object):
+        if isinstance(value, int) and not isinstance(value, bool):
+            return cls._value2member_map_[0]
+        return None
+
+    def __repr__(self) -> str:
+        return f"<{self.__class__.__name__}: {self._name_}>"
+
+    def __str__(self) -> str:
+        return self._name_
+
+
+class CompactionType(_ProtoIntEnum):
+    UndefinedCompaction = common_pb2.CompactionTypeUndefined
+    MergeCompaction = common_pb2.CompactionTypeMerge
+    MixCompaction = common_pb2.CompactionTypeMix
+    SingleCompaction = common_pb2.CompactionTypeSingle
+    MinorCompaction = common_pb2.CompactionTypeMinor
+    MajorCompaction = common_pb2.CompactionTypeMajor
+    Level0DeleteCompaction = common_pb2.CompactionTypeLevel0Delete
+    ClusteringCompaction = common_pb2.CompactionTypeClustering
+    SortCompaction = common_pb2.CompactionTypeSort
+    PartitionKeySortCompaction = common_pb2.CompactionTypePartitionKeySort
+    ClusteringPartitionKeySortCompaction = common_pb2.CompactionTypeClusteringPartitionKeySort
+    BumpSchemaVersionCompaction = common_pb2.CompactionTypeBumpSchemaVersion
+
+
+class CompactionTaskState(_ProtoIntEnum):
+    Unknown = common_pb2.CompactionTaskStateUnknown
+    Executing = common_pb2.CompactionTaskStateExecuting
+    Pipelining = common_pb2.CompactionTaskStatePipelining
+    Completed = common_pb2.CompactionTaskStateCompleted
+    Failed = common_pb2.CompactionTaskStateFailed
+    Timeout = common_pb2.CompactionTaskStateTimeout
+    Analyzing = common_pb2.CompactionTaskStateAnalyzing
+    Indexing = common_pb2.CompactionTaskStateIndexing
+    Cleaned = common_pb2.CompactionTaskStateCleaned
+    MetaSaved = common_pb2.CompactionTaskStateMetaSaved
+    Statistic = common_pb2.CompactionTaskStateStatistic
+
+
+class SegmentState(_ProtoIntEnum):
+    SegmentStateNone = common_pb2.SegmentStateNone
+    NotExist = common_pb2.NotExist
+    Growing = common_pb2.Growing
+    Sealed = common_pb2.Sealed
+    Flushed = common_pb2.Flushed
+    Flushing = common_pb2.Flushing
+    Dropped = common_pb2.Dropped
+    Importing = common_pb2.Importing
+
+
+_DEFAULT_RETAINED_SEGMENT_STATES = (
+    SegmentState.Growing,
+    SegmentState.Sealed,
+    SegmentState.Flushing,
+    SegmentState.Flushed,
+    SegmentState.Importing,
+    SegmentState.Dropped,
+)
 
 
 class FunctionType(IntEnum):
@@ -308,21 +372,50 @@ CompactionState
 
 
 class Plan:
-    def __init__(self, sources: list, target: int) -> None:
+    def __init__(
+        self,
+        sources: list,
+        target: int,
+        *,
+        plan_id: int = 0,
+        trigger_id: int = 0,
+        collection_id: int = 0,
+        partition_id: int = 0,
+        channel: str = "",
+        compaction_type: CompactionType = CompactionType.UndefinedCompaction,
+        state: CompactionTaskState = CompactionTaskState.Unknown,
+        failure_reason: str = "",
+        targets: Optional[List[int]] = None,
+    ) -> None:
         self.sources = sources
         self.target = target
+        self.plan_id = plan_id
+        self.task_id = plan_id
+        self.trigger_id = trigger_id
+        self.collection_id = collection_id
+        self.partition_id = partition_id
+        self.channel = channel
+        self.compaction_type = CompactionType(compaction_type)
+        self.state = CompactionTaskState(state)
+        self.failure_reason = failure_reason
+        self.targets = list(targets) if targets is not None else ([target] if target > 0 else [])
 
     def __repr__(self) -> str:
         return f"""
 Plan:
+ - plan id: {self.plan_id}
+ - trigger id: {self.trigger_id}
+ - type: {self.compaction_type}
+ - state: {self.state}
  - sources: {self.sources}
- - target: {self.target}
+ - targets: {self.targets}
 """
 
 
 class CompactionPlans:
-    def __init__(self, compaction_id: int, state: int) -> None:
+    def __init__(self, compaction_id: int, state: int, collection_name: str = "") -> None:
         self.compaction_id = compaction_id
+        self.collection_name = collection_name
         self.state = State.new(state)
         self.plans = []
 
@@ -330,9 +423,35 @@ class CompactionPlans:
         return f"""
 Compaction Plans:
  - compaction id: {self.compaction_id}
+ - collection name: {self.collection_name}
  - state: {self.state.name}
  - plans: {self.plans}
- """
+  """
+
+
+def parse_compaction_plans(
+    response: milvus_types.GetCompactionPlansResponse,
+    compaction_id: int = 0,
+    collection_name: str = "",
+) -> CompactionPlans:
+    plans = CompactionPlans(compaction_id, response.state, collection_name=collection_name)
+    plans.plans = [
+        Plan(
+            list(merge.sources),
+            merge.target,
+            plan_id=merge.plan_id,
+            trigger_id=merge.trigger_id,
+            collection_id=merge.collection_id,
+            partition_id=merge.partition_id,
+            channel=merge.channel,
+            compaction_type=CompactionType(merge.type),
+            state=CompactionTaskState(merge.state),
+            failure_reason=merge.failure_reason,
+            targets=list(merge.targets) or None,
+        )
+        for merge in response.mergeInfos
+    ]
+    return plans
 
 
 def cmp_consistency_level(l1: Union[str, int], l2: Union[str, int]):
@@ -1112,11 +1231,14 @@ class HybridExtraList(list):
 
         field_id = id(field_data)
         if field_id not in self._prefix_sum_cache:
-            if len(field_data.valid_data) == 0:
+            from .field_data_extractors import row_validity  # noqa: PLC0415
+
+            validity = row_validity(field_data)
+            if len(validity) == 0:
                 self._prefix_sum_cache[field_id] = None
             else:
                 self._prefix_sum_cache[field_id] = np.cumsum(
-                    [0] + [1 if v else 0 for v in field_data.valid_data]
+                    [0] + [1 if v else 0 for v in validity]
                 )
         prefix_sum = self._prefix_sum_cache[field_id]
         if prefix_sum is None:
@@ -1387,13 +1509,19 @@ class SegmentInfo:
     collection_name: str
     num_rows: int
     is_sorted: bool
-    state: common_pb2.SegmentState
+    state: SegmentState
     level: common_pb2.SegmentLevel
     storage_version: int
+    partition_id: int = 0
+    insert_channel: str = ""
+    compaction_from: List[int] = field(default_factory=list)
+
+    def __post_init__(self) -> None:
+        self.state = SegmentState(self.state)
 
     @property
     def state_name(self) -> str:
-        return common_pb2.SegmentState.Name(self.state)
+        return self.state.name
 
     @property
     def level_name(self) -> str:
@@ -1408,13 +1536,19 @@ class SegmentInfo:
             f"is_sorted={self.is_sorted}, "
             f"state='{self.state_name}', "
             f"level='{self.level_name}', "
-            f"storage_version={self.storage_version})"
+            f"storage_version={self.storage_version}, "
+            f"partition_id={self.partition_id}, "
+            f"insert_channel='{self.insert_channel}', "
+            f"compaction_from={self.compaction_from})"
         )
 
 
 @dataclass
 class LoadedSegmentInfo(SegmentInfo):
-    partition_id: int
+    partition_id: int = field()
+    # Keep inherited defaults out of the legacy constructor's required positional fields.
+    insert_channel: str = field(default="", init=False)
+    compaction_from: List[int] = field(default_factory=list, init=False)
     index_name: str
     index_id: int
     node_ids: List[int]
@@ -1533,3 +1667,193 @@ def parse_refresh_job_info(
         start_time=info.start_time,
         end_time=info.end_time,
     )
+
+
+# ------------------------------------------------------------------
+# Running DQL requests (ListRunningRequests / CancelRequests)
+# ------------------------------------------------------------------
+
+_running_request_logger = logging.getLogger(__name__)
+
+
+@dataclass
+class RunningRequest:
+    """A Search, HybridSearch or Query that a proxy is executing.
+
+    Returned by ``MilvusClient.list_running_requests``; ``request_id`` is the
+    handle that ``MilvusClient.cancel_requests`` takes. It is an opaque string
+    such as ``"25-to03zu-rs"``; pass it back unchanged.
+    """
+
+    request_id: str
+    proxy_id: int
+    type: str
+    db_name: str
+    collection_name: str
+    user: str
+    client_addr: str
+    nq: int
+    topk: int
+    expr: str
+    start_time_ms: int
+    queued_ms: int
+    elapsed_ms: int
+    state: str
+    task_ids: List[int] = field(default_factory=list)
+    trace_id: str = ""
+    cancellable: bool = True
+
+    def to_dict(self) -> Dict[str, Any]:
+        return asdict(self)
+
+    def __repr__(self) -> str:
+        return (
+            f"RunningRequest(request_id={self.request_id}, type='{self.type}', "
+            f"db_name='{self.db_name}', collection_name='{self.collection_name}', "
+            f"user='{self.user}', state='{self.state}', elapsed_ms={self.elapsed_ms}, "
+            f"proxy_id={self.proxy_id})"
+        )
+
+
+@dataclass
+class RequestNodeResult:
+    """How one proxy answered a cluster-wide list or cancel.
+
+    ``error`` is None when the proxy answered; otherwise its requests are
+    missing from the list, or the ids it holds could not be canceled.
+    ``unimplemented`` marks a proxy that predates the feature, typically
+    during a rolling upgrade.
+    """
+
+    node_id: int
+    error: Optional[str] = None
+    unimplemented: bool = False
+
+    @property
+    def answered(self) -> bool:
+        return self.error is None
+
+
+@dataclass
+class ListRunningRequestsResult:
+    """Outcome of ``MilvusClient.list_running_requests``.
+
+    The call succeeds as long as one proxy answered. ``node_results`` has one
+    entry per proxy; a proxy that did not answer (``answered`` is False),
+    including one that predates this feature during a rolling upgrade, has
+    its requests missing from ``requests``.
+    """
+
+    requests: List[RunningRequest] = field(default_factory=list)
+    node_results: List[RequestNodeResult] = field(default_factory=list)
+
+    @property
+    def complete(self) -> bool:
+        """True when every proxy answered, so ``requests`` covers the whole cluster.
+
+        False when ``node_results`` is empty: a server sends one entry per proxy
+        on every successful call, so an empty list means the server did not
+        report per-proxy results and completeness cannot be confirmed.
+        """
+        return bool(self.node_results) and all(r.answered for r in self.node_results)
+
+    def __repr__(self) -> str:
+        return (
+            f"ListRunningRequestsResult(requests={self.requests}, "
+            f"unanswered={[r.node_id for r in self.node_results if not r.answered]})"
+        )
+
+
+@dataclass
+class CancelRequestsResult:
+    """Outcome of ``MilvusClient.cancel_requests``.
+
+    Every requested id is in exactly one of ``canceled``, ``not_found`` and
+    ``undetermined``. Cancellation is asynchronous: a canceled request stops
+    at its next cancellation check, usually within milliseconds, and until
+    then is listed in state ``Canceling``.
+    """
+
+    canceled: List[RunningRequest] = field(default_factory=list)
+    not_found: List[str] = field(default_factory=list)
+    undetermined: List[str] = field(default_factory=list)
+    node_results: List[RequestNodeResult] = field(default_factory=list)
+
+    def __repr__(self) -> str:
+        return (
+            f"CancelRequestsResult(canceled={[r.request_id for r in self.canceled]}, "
+            f"not_found={list(self.not_found)}, undetermined={list(self.undetermined)})"
+        )
+
+
+def parse_running_request(info: "milvus_types.RunningRequestInfo") -> RunningRequest:
+    return RunningRequest(
+        request_id=info.request_id,
+        proxy_id=info.proxy_id,
+        type=info.type,
+        db_name=info.db_name,
+        collection_name=info.collection_name,
+        user=info.user,
+        client_addr=info.client_addr,
+        nq=info.nq,
+        topk=info.topk,
+        expr=info.expr,
+        start_time_ms=info.start_time_ms,
+        queued_ms=info.queued_ms,
+        elapsed_ms=info.elapsed_ms,
+        state=info.state,
+        task_ids=list(info.task_ids),
+        trace_id=info.trace_id,
+        cancellable=info.cancellable,
+    )
+
+
+def parse_request_node_result(
+    result: "milvus_types.RunningRequestNodeResult",
+) -> RequestNodeResult:
+    status = result.status
+    error = None
+    if status.code != 0 or status.error_code != 0:
+        error = status.reason or f"status code {status.code}"
+    return RequestNodeResult(
+        node_id=result.node_id, error=error, unimplemented=bool(result.unimplemented)
+    )
+
+
+def parse_list_running_requests_result(
+    response: "milvus_types.ListRunningRequestsResponse",
+) -> ListRunningRequestsResult:
+    return ListRunningRequestsResult(
+        requests=[parse_running_request(info) for info in response.requests],
+        node_results=[parse_request_node_result(r) for r in response.node_results],
+    )
+
+
+def parse_cancel_requests_result(
+    response: "milvus_types.CancelRequestsResponse",
+) -> CancelRequestsResult:
+    return CancelRequestsResult(
+        canceled=[parse_running_request(info) for info in response.canceled],
+        not_found=list(response.not_found),
+        undetermined=list(response.undetermined),
+        node_results=[parse_request_node_result(r) for r in response.node_results],
+    )
+
+
+def log_unanswered_request_nodes(node_results: List[RequestNodeResult], operation: str) -> None:
+    """Warn once per proxy that did not answer a cluster-wide list or cancel.
+
+    The call itself succeeds as long as one proxy answered, so the only
+    trace of an incomplete answer is here and in the node results.
+    """
+    for r in node_results:
+        if r.answered:
+            continue
+        detail = (
+            " (not implemented by that proxy; rolling upgrade in progress?)"
+            if r.unimplemented
+            else ""
+        )
+        _running_request_logger.warning(
+            "%s: proxy %d did not answer%s: %s", operation, r.node_id, detail, r.error
+        )
