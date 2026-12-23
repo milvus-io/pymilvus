@@ -1959,6 +1959,31 @@ class Prepare:
 
         return [chain.to_proto() for chain in chains]
 
+    @staticmethod
+    def _validate_search_options(
+        param: Mapping,
+        options: Mapping,
+        ranker: Optional[Union[Function, FunctionScore]],
+        function_chains: Optional[Union[FunctionChain, List[FunctionChain]]],
+    ) -> None:
+        """Check protocol conflicts before any schema lookup or search encoding."""
+        if ranker is not None and function_chains:
+            raise ParamError(message="function_chains and ranker cannot be used together")
+        if options.get(SEARCH_AGGREGATION) is not None:
+            if options.get(GROUP_BY_FIELD) is not None:
+                raise ParamError(
+                    message="search_aggregation and group_by_field are mutually exclusive"
+                )
+            if options.get(QUERY_GROUP_BY_FIELDS):
+                raise ParamError(
+                    message="search_aggregation and group_by_fields are mutually exclusive"
+                )
+        for key in ("offset", PAGE_RETAIN_ORDER_FIELD):
+            if key in options and key in param:
+                raise ParamError(message=f"Provide {key} both in kwargs and param, expect just one")
+
+    # When adding a user-facing search option here, also add it to SearchRequest
+    # (pymilvus/client/search_request.py) and forward it in SearchRequest._to_proto().
     @classmethod
     def search_requests_with_expr(
         cls,
@@ -1978,6 +2003,7 @@ class Prepare:
         use_default_consistency: bool = True,
         **kwargs,
     ) -> milvus_types.SearchRequest:
+        cls._validate_search_options(param, kwargs, ranker, function_chains)
         param = dict(param)
         ignore_growing = param.get("ignore_growing", False) or kwargs.get("ignore_growing", False)
         params = param.get("params", {})
@@ -1986,13 +2012,7 @@ class Prepare:
         params = dict(params)
         param["params"] = params  # ensure modifications are visible to get_params()
 
-        if PAGE_RETAIN_ORDER_FIELD in kwargs and PAGE_RETAIN_ORDER_FIELD in param:
-            raise ParamError(
-                message="Provide page_retain_order both in kwargs and param, expect just one"
-            )
-        page_retain_order = kwargs.get(PAGE_RETAIN_ORDER_FIELD) or param.get(
-            PAGE_RETAIN_ORDER_FIELD
-        )
+        page_retain_order = kwargs.get(PAGE_RETAIN_ORDER_FIELD, param.get(PAGE_RETAIN_ORDER_FIELD))
         if page_retain_order is not None:
             if not isinstance(page_retain_order, bool):
                 raise ParamError(
@@ -2007,10 +2027,7 @@ class Prepare:
         }
 
         # parse offset
-        if "offset" in kwargs and "offset" in param:
-            raise ParamError(message="Provide offset both in kwargs and param, expect just one")
-
-        offset = kwargs.get("offset") or param.get("offset")
+        offset = kwargs.get("offset", param.get("offset"))
         if offset is not None:
             if not isinstance(offset, int):
                 raise ParamError(message=f"wrong type for offset, expect int, got {type(offset)}")
@@ -2058,8 +2075,6 @@ class Prepare:
             )
 
         group_by_field = kwargs.get(GROUP_BY_FIELD)
-        if search_aggregation is not None and group_by_field is not None:
-            raise ParamError(message="search_aggregation and group_by_field are mutually exclusive")
         if group_by_field is not None:
             search_params[GROUP_BY_FIELD] = group_by_field
 
@@ -2072,10 +2087,6 @@ class Prepare:
             if not isinstance(group_by_fields, list):
                 raise ParamError(message="group_by_fields must be a list")
             if len(group_by_fields) > 0:
-                if search_aggregation is not None:
-                    raise ParamError(
-                        message="search_aggregation and group_by_fields are mutually exclusive"
-                    )
                 search_params[QUERY_GROUP_BY_FIELDS] = ",".join(group_by_fields)
 
         group_size = kwargs.get(GROUP_SIZE)
@@ -2212,6 +2223,20 @@ class Prepare:
             request.highlighter.CopyFrom(Prepare.highlighter_schema(highlighter))
 
         return request
+
+    @staticmethod
+    def execute_dql_request(
+        requests: Sequence[milvus_types.DQLRequest],
+        max_concurrency: int = 0,
+        timeout_ms: Optional[int] = None,
+    ) -> milvus_types.ExecuteDQLRequest:
+        req_kwargs: Dict[str, Any] = {
+            "requests": list(requests),
+            "max_concurrency": max_concurrency,
+        }
+        if timeout_ms is not None:
+            req_kwargs["timeout_ms"] = timeout_ms
+        return milvus_types.ExecuteDQLRequest(**req_kwargs)
 
     @staticmethod
     def _build_ids_proto(ids: List[Union[int, np.integer, str]]) -> schema_types.IDs:

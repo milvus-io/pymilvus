@@ -1,16 +1,18 @@
 import copy
 import logging
 import time
-from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Union
+from functools import wraps
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, TypeVar, Union, overload
 
 from pymilvus.client import type_info
 from pymilvus.client.abstract import AnnSearchRequest, BaseRanker
 from pymilvus.client.connection_manager import ConnectionConfig, ConnectionManager
 from pymilvus.client.constants import CLUSTER_ID, DEFAULT_CONSISTENCY_LEVEL
-from pymilvus.client.embedding_list import EmbeddingList
+from pymilvus.client.dql import DQLRequest, DQLResult
 from pymilvus.client.iterator import QueryIterator, SearchIterator, SearchIteratorV2
 from pymilvus.client.search_aggregation import SearchAggregation
-from pymilvus.client.search_result import Hit, Hits
+from pymilvus.client.search_request import SearchRequest, extract_search_request
+from pymilvus.client.search_result import Hit, Hits, SearchResult
 from pymilvus.client.types import (
     _DEFAULT_RETAINED_SEGMENT_STATES,
     CancelRequestsResult,
@@ -53,6 +55,7 @@ from .check import validate_param
 from .index import IndexParam, IndexParams, extract_bound_index_param
 from .optimize_task import OptimizeResult, OptimizeTask, ProgressStage, parse_target_size
 
+T = TypeVar("T")
 logger = logging.getLogger(__name__)
 
 
@@ -123,7 +126,10 @@ class MilvusClient(BaseMilvusClient):
         self.is_self_hosted = bool(self.get_server_type() == "milvus")
 
     def session(self, cluster_id: str) -> "MilvusClientSession":
-        """Create a lightweight client session pinned to a target cluster."""
+        """Create a lightweight client session pinned to a target cluster.
+
+        Zilliz Cloud only.
+        """
         validate_param("cluster_id", cluster_id, str)
         return MilvusClientSession(self, cluster_id)
 
@@ -389,6 +395,56 @@ class MilvusClient(BaseMilvusClient):
             }
         )
 
+    def execute_dql(
+        self,
+        reqs: Sequence[DQLRequest[T]],
+        *,
+        max_concurrency: int = 0,
+        timeout: Optional[float] = None,
+        **kwargs,
+    ) -> List[DQLResult[T]]:
+        """Execute an ordered batch of independent read-only DQL requests in a single RPC.
+
+        Args:
+            reqs (Sequence[DQLRequest[T]]): Non-empty ordered list of DQL requests constructed
+                via ``SearchRequest(...)``. Each item may target a different database (via item
+                ``db_name``) and collection.
+            max_concurrency (int, optional): Maximum concurrent sub-requests executed on the
+                server. ``0`` uses the server default. Defaults to ``0``.
+            timeout (float, optional): Server-side shared execution budget in seconds
+                (converted to non-negative whole milliseconds for ``ExecuteDQLRequest.timeout_ms``).
+                ``None`` omits the budget. This budget is NOT applied as a gRPC transport deadline
+                so completed items and per-item timeout statuses can still be delivered when the
+                budget expires.
+            **kwargs: Optional RPC control parameters (e.g., ``client_request_id``,
+                ``retry_times``, ``retry_on_rate_limit``) and batch context parameters
+                (e.g., ``cluster_id``, RLS parameters). Batch-level ``db_name`` is not accepted.
+
+        Returns:
+            List[DQLResult[T]]: Ordered list with the same length as ``reqs``.
+                Each item exposes ``ok``, ``result``, ``error``, and ``unwrap()``.
+
+        Raises:
+            ParamError: If ``reqs`` is empty/invalid, batch-level ``db_name`` is passed,
+                or batch/item parameters are invalid.
+            MilvusException: If preparation fails or the outer ExecuteDQL call fails.
+
+        Note:
+            Only raw ``bytes`` vectors with ``anns_field`` specified and no explicit
+            ``schema`` trigger ``DescribeCollection`` before ``ExecuteDQL``. For large
+            multi-collection batches, prefer passing ``np.ndarray`` vectors or an
+            explicit ``schema`` per request.
+        """
+        conn = self._get_connection()
+        kwargs = self._with_cluster_id(kwargs)
+        return conn.execute_dql(
+            reqs,
+            max_concurrency=max_concurrency,
+            timeout=timeout,
+            context=self._generate_call_context(**kwargs),
+            **kwargs,
+        )
+
     def hybrid_search(
         self,
         collection_name: str,
@@ -460,7 +516,8 @@ class MilvusClient(BaseMilvusClient):
             **kwargs,
         )
 
-    def search(
+    # Keep query parameters in sync with SearchRequest (enforced by test_execute_dql.py).
+    def _search_flat(
         self,
         collection_name: str,
         data: Optional[Union[List[list], list]] = None,
@@ -478,10 +535,11 @@ class MilvusClient(BaseMilvusClient):
         search_aggregation: Optional[SearchAggregation] = None,
         **kwargs,
     ) -> List[List[dict]]:
-        """Search for a query vector/vectors.
+        """Search a collection or execute a reusable SearchRequest.
 
-        In order for the search to process, a collection needs to have been either provided
-        at init or data needs to have been inserted.
+        Pass ``search(request, timeout=...)`` to reuse the same request with
+        ``execute_dql``. Set all query options on the request. The timeout here
+        applies to the single search RPC. The flat form accepts the options below.
 
         Args:
             data (Optional[Union[List[list], list]]): The vector/vectors/embedding
@@ -509,11 +567,6 @@ class MilvusClient(BaseMilvusClient):
                 not included in the result data.
         """
         validate_param("collection_name", collection_name, str)
-        # Convert EmbeddingList objects to flat arrays if present
-        if isinstance(data, list) and data and isinstance(data[0], EmbeddingList):
-            data = [emb_list.to_flat_array() for emb_list in data]
-            kwargs["is_embedding_list"] = True
-
         conn = self._get_connection()
         kwargs = self._with_cluster_id(kwargs)
         return conn.search(
@@ -532,6 +585,45 @@ class MilvusClient(BaseMilvusClient):
             function_chains=function_chains,
             highlighter=highlighter,
             search_aggregation=search_aggregation,
+            context=self._generate_call_context(**kwargs),
+            **kwargs,
+        )
+
+    @overload
+    def search(
+        self, request: SearchRequest, *, timeout: Optional[float] = None, **kwargs
+    ) -> SearchResult: ...
+
+    @overload
+    def search(
+        self,
+        collection_name: str,
+        data: Optional[Union[List[list], list]] = None,
+        filter: str = "",
+        limit: int = 10,
+        output_fields: Optional[List[str]] = None,
+        search_params: Optional[dict] = None,
+        timeout: Optional[float] = None,
+        partition_names: Optional[List[str]] = None,
+        anns_field: Optional[str] = None,
+        ranker: Optional[Union[Function, FunctionScore]] = None,
+        function_chains: Optional[Union[FunctionChain, List[FunctionChain]]] = None,
+        highlighter: Optional[Highlighter] = None,
+        ids: Optional[Union[List[int], List[str], str, int]] = None,
+        search_aggregation: Optional[SearchAggregation] = None,
+        **kwargs,
+    ) -> List[List[dict]]: ...
+
+    @wraps(_search_flat, assigned=("__doc__", "__annotations__"))
+    def search(self, *args, **kwargs):
+        request = extract_search_request(args, kwargs)
+        if request is None:
+            return self._search_flat(*args, **kwargs)
+        conn = self._get_connection()
+        kwargs = self._with_cluster_id(kwargs)
+        return conn.search_with_request(
+            request,
+            timeout=kwargs.pop("timeout", None),
             context=self._generate_call_context(**kwargs),
             **kwargs,
         )
@@ -4028,6 +4120,8 @@ class MilvusClientSession:
     Supports the DQL methods plus ``load_collection`` / ``get_load_state`` so
     callers can wake a suspended on-demand cluster with an asynchronous load
     request and poll readiness instead of timing out on the first search.
+    
+        Zilliz Cloud only.
     """
 
     def __init__(self, parent: MilvusClient, cluster_id: str) -> None:
@@ -4046,9 +4140,50 @@ class MilvusClientSession:
     def close(self) -> None:
         self._closed = True
 
+    @overload
+    def search(
+        self, request: SearchRequest, *, timeout: Optional[float] = None, **kwargs
+    ) -> SearchResult: ...
+
+    @overload
+    def search(
+        self,
+        collection_name: str,
+        data: Optional[Union[List[list], list]] = None,
+        filter: str = "",
+        limit: int = 10,
+        output_fields: Optional[List[str]] = None,
+        search_params: Optional[dict] = None,
+        timeout: Optional[float] = None,
+        partition_names: Optional[List[str]] = None,
+        anns_field: Optional[str] = None,
+        ranker: Optional[Union[Function, FunctionScore]] = None,
+        function_chains: Optional[Union[FunctionChain, List[FunctionChain]]] = None,
+        highlighter: Optional[Highlighter] = None,
+        ids: Optional[Union[List[int], List[str], str, int]] = None,
+        search_aggregation: Optional[SearchAggregation] = None,
+        **kwargs,
+    ) -> List[List[dict]]: ...
+
     def search(self, *args, **kwargs):
         self._ensure_open()
         return self._parent.search(*args, **self._with_cluster_id(kwargs))
+
+    def execute_dql(
+        self,
+        reqs: Sequence[DQLRequest[T]],
+        *,
+        max_concurrency: int = 0,
+        timeout: Optional[float] = None,
+        **kwargs,
+    ) -> List[DQLResult[T]]:
+        self._ensure_open()
+        return self._parent.execute_dql(
+            reqs,
+            max_concurrency=max_concurrency,
+            timeout=timeout,
+            **self._with_cluster_id(kwargs),
+        )
 
     def hybrid_search(self, *args, **kwargs):
         self._ensure_open()
