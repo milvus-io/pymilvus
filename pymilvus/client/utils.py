@@ -306,11 +306,19 @@ def get_server_type(host: str):
     return ZILLIZ if (isinstance(host, str) and "zilliz" in host.lower()) else MILVUS
 
 
+def dumps_json(v: Any, name: str = "params") -> str:
+    # allow_nan=False: Milvus rejects the bare NaN/Infinity tokens json.dumps emits by default.
+    try:
+        return json.dumps(v, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+    except ValueError as exc:
+        raise ParamError(message=f"{name} must be valid JSON: {exc}") from exc
+
+
 def dumps(v: Union[dict, str]) -> str:
     # Use JSON serialization for dicts to ensure proper formatting
     # For other types (strings, numbers, booleans), use str() to maintain compatibility
     if isinstance(v, dict):
-        return json.dumps(v, ensure_ascii=False, separators=(",", ":"))
+        return dumps_json(v)
     return str(v)
 
 

@@ -239,6 +239,11 @@ class TestDumps:
     def test_dumps_boolean(self):
         assert utils.dumps(True) == "True"
 
+    @pytest.mark.parametrize("bad", [float("inf"), float("-inf"), float("nan")])
+    def test_dumps_rejects_nonfinite_float(self, bad):
+        with pytest.raises(ParamError, match="params must be valid JSON"):
+            utils.dumps({"params": [{"radius": bad}]})
+
 
 class TestCheckInvalidBinaryVector:
     def test_valid_binary_vectors(self):

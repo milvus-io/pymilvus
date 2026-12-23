@@ -120,6 +120,11 @@ class TestRunAnalyzer:
         req = Prepare.run_analyzer(texts="hello", analyzer_params=analyzer_params)
         assert req.analyzer_params == expected
 
+    def test_analyzer_params_rejects_nan(self):
+        params = {"tokenizer": "standard", "filter": [{"type": "length", "max": float("nan")}]}
+        with pytest.raises(ParamError, match="analyzer_params must be valid JSON"):
+            Prepare.run_analyzer(texts="hello", analyzer_params=params)
+
     @pytest.mark.parametrize(
         "option_key,option_value",
         [

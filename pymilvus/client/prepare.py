@@ -3501,9 +3501,7 @@ class Prepare:
 
         if analyzer_params is not None:
             if isinstance(analyzer_params, dict):
-                req.analyzer_params = json.dumps(
-                    analyzer_params, ensure_ascii=False, separators=(",", ":")
-                )
+                req.analyzer_params = utils.dumps_json(analyzer_params, "analyzer_params")
             else:
                 req.analyzer_params = analyzer_params
 
