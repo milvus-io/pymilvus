@@ -2,6 +2,7 @@ import asyncio
 import copy
 import time
 import types
+import warnings
 from functools import wraps
 from typing import (
     TYPE_CHECKING,
@@ -1254,6 +1255,7 @@ class AsyncMilvusClient(BaseMilvusClient):
         timeout: Optional[float] = None,
         **kwargs,
     ):
+        """Alter properties of a collection field (for example ``{"is_clustering_key": True}``)."""
         conn = await self._get_connection()
         await conn.alter_collection_field(
             collection_name,
@@ -2502,7 +2504,8 @@ class AsyncMilvusClient(BaseMilvusClient):
 
         Args:
             collection_name (str): The name of the collection to compact.
-            is_clustering (``bool``, optional): Option to trigger clustering compaction.
+            is_clustering (``bool``, optional): Deprecated. Legacy clustering compaction is
+                retired; bind ``is_clustering_key=True`` and call ``create_index`` instead.
             is_l0 (``bool``, optional): Option to trigger L0 compaction.
             target_size (``int``, optional): Target segment size after compaction. Must be a
                 positive integer. The unit is specified by ``target_size_unit`` (default MB).
@@ -2522,6 +2525,13 @@ class AsyncMilvusClient(BaseMilvusClient):
             int: An integer represents the server's compaction job. You can use this job ID
             for subsequent state inquiries.
         """
+        if is_clustering:
+            warnings.warn(
+                "compact(is_clustering=True) is deprecated and no longer supported by Milvus; "
+                "configure is_clustering_key=True on the schema/field and call create_index instead.",
+                DeprecationWarning,
+                stacklevel=2,
+            )
         if target_size is not None:
             if not isinstance(target_size, int) or isinstance(target_size, bool):
                 raise ParamError(

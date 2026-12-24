@@ -12,6 +12,7 @@
 
 import copy
 import json
+import warnings
 from typing import Dict, List, Optional, Union
 
 import pandas as pd
@@ -1603,11 +1604,19 @@ class Collection:
                 for the RPC. When timeout is set to None, client waits until server response
                 or error occur.
 
-            is_clustering (``bool``, optional): Option to trigger clustering compaction.
+            is_clustering (``bool``, optional): Deprecated. Legacy clustering compaction is
+                retired; bind ``is_clustering_key=True`` and call ``create_index`` instead.
 
         Raises:
             MilvusException: If anything goes wrong.
         """
+        if is_clustering:
+            warnings.warn(
+                "compact(is_clustering=True) is deprecated and no longer supported by Milvus; "
+                "configure is_clustering_key=True on the schema/field and call create_index instead.",
+                DeprecationWarning,
+                stacklevel=2,
+            )
         conn, context = self._get_connection(**kwargs)
         if is_clustering:
             self.clustering_compaction_id = conn.compact(
