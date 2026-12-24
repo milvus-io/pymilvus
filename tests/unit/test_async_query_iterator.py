@@ -185,6 +185,7 @@ async def test_checkpoint_flush_resume_and_removal(tmp_path, expr, row, cursor_l
     assert await resumed.next() == [{"pk": 11}]
     params = handler.query.await_args.kwargs
     assert params[GUARANTEE_TIMESTAMP] == 123
+    assert params[OFFSET] == 0
     if OFFSET in row:
         assert params["expr"] == f"pk >= 10 and ({expr})"
         assert params[QUERY_ITER_LAST_PK] == 10
