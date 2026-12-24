@@ -713,6 +713,12 @@ class MilvusClient(BaseMilvusClient):
             function_chains (FunctionChain or List[FunctionChain], optional): At most one
                 QUERY_SCAN chain. Requires server support; older servers may ignore it.
                 Exported output_columns are returned alongside ordinary output_fields.
+            **kwargs (dict): Optional query params, including:
+
+                * *limit* (``int``, optional): Maximum number of matching rows to return.
+                * *offset* (``int``, optional): Non-negative number of rows to skip.
+                    Requires a positive ``limit`` when greater than 0; use
+                    ``query_iterator()`` for unbounded pagination.
 
         Raises:
             ValueError: Missing collection.
