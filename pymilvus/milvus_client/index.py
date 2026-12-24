@@ -1,10 +1,19 @@
-from typing import Dict, Tuple
+from typing import Any, Dict, Optional, Tuple
 
+from pymilvus.client.check import validate_clustering_index_config
 from pymilvus.exceptions import ParamError
 
 
 class IndexParam:
-    def __init__(self, field_name: str, index_type: str, index_name: str, **kwargs):
+    def __init__(
+        self,
+        field_name: str,
+        index_type: str,
+        index_name: str,
+        *,
+        clustering: Optional[Dict[str, Any]] = None,
+        **kwargs,
+    ):
         """
         Examples:
 
@@ -25,14 +34,24 @@ class IndexParam:
         # if params={} is passed in, it will be flattened and merged
         # with other configs. None is treated as an empty dict so callers
         # can omit the value explicitly.
-        params = kwargs.pop("params", None) or {}
-        if not isinstance(params, dict):
-            msg = f"params must be a dict or None, got {type(params).__name__}: {params!r}"
+        raw_params = kwargs.pop("params", None)
+        if raw_params is not None and not isinstance(raw_params, dict):
+            msg = f"params must be a dict or None, got {type(raw_params).__name__}: {raw_params!r}"
             raise ParamError(message=msg)
+        params = dict(raw_params) if raw_params else {}
+
+        if clustering is not None and "clustering" in params:
+            raise ParamError(
+                message="clustering cannot be specified in both clustering argument and params"
+            )
+        raw_clustering = clustering if clustering is not None else params.pop("clustering", None)
+        validated_clustering = validate_clustering_index_config(raw_clustering, field_name)
 
         self._configs = {}
         self._configs.update(params)
         self._configs.update(kwargs)
+        if validated_clustering is not None:
+            self._configs["clustering"] = validated_clustering
 
     @property
     def field_name(self):
@@ -93,8 +112,18 @@ class IndexParams(list):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
 
-    def add_index(self, field_name: str, index_type: str = "", index_name: str = "", **kwargs):
-        index_param = IndexParam(field_name, index_type, index_name, **kwargs)
+    def add_index(
+        self,
+        field_name: str,
+        index_type: str = "",
+        index_name: str = "",
+        *,
+        clustering: Optional[Dict[str, Any]] = None,
+        **kwargs,
+    ):
+        index_param = IndexParam(
+            field_name, index_type, index_name, clustering=clustering, **kwargs
+        )
         super().append(index_param)
 
 

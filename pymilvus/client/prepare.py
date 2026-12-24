@@ -26,7 +26,12 @@ from pymilvus.orm.types import infer_dtype_by_scalar_data
 
 from . import __version__, blob, check, entity_helper, utils
 from .abstract import BaseRanker
-from .check import check_pass_param, is_legal_collection_properties, validate_str
+from .check import (
+    check_pass_param,
+    is_legal_collection_properties,
+    validate_clustering_index_config,
+    validate_str,
+)
 from .constants import (
     CLUSTER_ID,
     COLLECTION_ID,
@@ -651,7 +656,22 @@ class Prepare:
     ) -> milvus_types.AlterCollectionFieldRequest:
         kvs = []
         if field_param:
-            kvs = [common_types.KeyValuePair(key=k, value=str(v)) for k, v in field_param.items()]
+            for k, v in field_param.items():
+                if k in ("is_clustering_key", "field.is_clustering_key"):
+                    if v is True or (isinstance(v, str) and v.strip().lower() == "true"):
+                        kvs.append(common_types.KeyValuePair(key=k, value="true"))
+                        continue
+                    if v is False or (isinstance(v, str) and v.strip().lower() == "false"):
+                        raise ParamError(
+                            message=(
+                                "is_clustering_key can only be set to True; "
+                                "unsetting a clustering key is not supported"
+                            )
+                        )
+                    raise ParamError(
+                        message=f"is_clustering_key must be True, got {type(v).__name__}: {v!r}"
+                    )
+                kvs.append(common_types.KeyValuePair(key=k, value=str(v)))
         return milvus_types.AlterCollectionFieldRequest(
             collection_name=collection_name, field_name=field_name, properties=kvs
         )
@@ -2447,8 +2467,9 @@ class Prepare:
             for tk, tv in params.items():
                 if tk == "dim" and (not tv or not isinstance(tv, int)):
                     raise ParamError(message="dim must be of int!")
-                if tv is not None:
-                    kv_pair = common_types.KeyValuePair(key=str(tk), value=utils.dumps(tv))
+                val = validate_clustering_index_config(tv, field_name) if tk == "clustering" else tv
+                if val is not None:
+                    kv_pair = common_types.KeyValuePair(key=str(tk), value=utils.dumps(val))
                     index_params.extra_params.append(kv_pair)
 
         return index_params

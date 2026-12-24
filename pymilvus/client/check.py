@@ -1,5 +1,5 @@
 import datetime
-from typing import Any, Callable, Dict, Tuple, Union
+from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 
 import numpy as np
 
@@ -449,3 +449,52 @@ def validate_noneable_param(
         return
 
     validate_param(param_name, param, expected_type)
+
+
+def validate_clustering_index_config(
+    clustering: Any, field_name: str = ""
+) -> Optional[Dict[str, List[str]]]:
+    """Validate CreateIndex ``clustering`` configuration.
+
+    Currently supports ``{"projection_fields": ["pk", "<field_name>", ...]}``.
+    An empty dict ``{}`` or ``None`` returns ``None`` (in-place clustering).
+    """
+    if clustering is None:
+        return None
+    if not isinstance(clustering, dict):
+        msg = f"clustering must be a dict or None, got {type(clustering).__name__}: {clustering!r}"
+        raise ParamError(message=msg)
+    if len(clustering) == 0:
+        return None
+
+    unknown_keys = set(clustering.keys()) - {"projection_fields"}
+    if unknown_keys:
+        msg = f"unsupported clustering config keys: {sorted(unknown_keys)}"
+        raise ParamError(message=msg)
+
+    projection_fields = clustering.get("projection_fields")
+    if not isinstance(projection_fields, (list, tuple)) or len(projection_fields) == 0:
+        raise ParamError(
+            message="clustering['projection_fields'] must be a non-empty list of field names"
+        )
+
+    normalized: List[str] = []
+    seen = set()
+    for raw_field in projection_fields:
+        if not isinstance(raw_field, str) or not raw_field.strip():
+            raise ParamError(
+                message="clustering['projection_fields'] entries must be non-empty strings"
+            )
+        name = raw_field.strip()
+        if name in seen:
+            raise ParamError(message=f"duplicate field {name!r} in clustering['projection_fields']")
+        seen.add(name)
+        normalized.append(name)
+
+    target_field = field_name.strip() if isinstance(field_name, str) else ""
+    if target_field and target_field not in seen:
+        raise ParamError(
+            message=f"clustering['projection_fields'] must include indexed field {target_field!r}"
+        )
+
+    return {"projection_fields": normalized}
