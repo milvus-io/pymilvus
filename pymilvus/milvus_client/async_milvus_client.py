@@ -881,6 +881,7 @@ class AsyncMilvusClient(BaseMilvusClient):
         Requires server support; older servers may ignore function_chains. Exported
         output_columns are returned alongside ordinary output_fields.
         """
+        self._validate_query_kwargs(kwargs)
         if filter and not isinstance(filter, str):
             raise DataTypeNotMatchException(message=ExceptionsMessage.ExprType % type(filter))
 

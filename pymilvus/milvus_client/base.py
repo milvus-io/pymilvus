@@ -35,6 +35,51 @@ class BaseMilvusClient:
             FunctionChainStage.QUERY_SCAN, name="grep", output_columns=[match_field]
         ).grep(text_field, arguments=args, output=match_field)
 
+    # Keyword arguments MilvusClient.query()/AsyncMilvusClient.query() forward
+    # to the handler / Prepare.query_request. Anything else used to be
+    # silently dropped, so a typo such as direction="DESC" (descending order
+    # is order_by=["field:desc"]) looked like it had been accepted.
+    _QUERY_KWARGS = frozenset(
+        {
+            "client-request-id",
+            "client_request_id",
+            "cluster_id",
+            "collection_id",
+            "consistency_level",
+            "expr_params",
+            "filter_params",
+            "group_by_fields",
+            "guarantee_timestamp",
+            "ignore_growing",
+            "iterator",
+            "limit",
+            "namespace",
+            "offset",
+            "order_by",
+            "order_by_fields",
+            "query_iter_last_element_offset",
+            "query_iter_last_pk",
+            "reduce_stop_for_best",
+            "rls_principal",
+            "skip_rls",
+            "strict_float32",
+            "time_fields",
+            "timezone",
+        }
+    )
+
+    @classmethod
+    def _validate_query_kwargs(cls, kwargs: Dict) -> None:
+        unknown = sorted(set(kwargs) - cls._QUERY_KWARGS)
+        if unknown:
+            raise TypeError(
+                "query() got unexpected keyword argument(s): "
+                + ", ".join(unknown)
+                + ". Supported options include limit, offset, order_by "
+                + '(e.g. order_by=["id:desc"] for descending order), '
+                + "filter_params and consistency_level."
+            )
+
     def _generate_call_context(self, **kwargs) -> CallContext:
         client_request_id = kwargs.get("client_request_id") or kwargs.get("client-request-id", "")
         return CallContext(db_name=self._config.db_name, client_request_id=client_request_id)
