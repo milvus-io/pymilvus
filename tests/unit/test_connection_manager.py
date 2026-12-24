@@ -2115,6 +2115,47 @@ class TestMilvusClientIntegration:
             client1.close()
             client2.close()
 
+    @pytest.mark.parametrize(
+        "kwargs2",
+        [
+            {"uri": "https://localhost:19530"},
+            {"uri": "http://localhost:19530", "secure": True},
+            {"uri": "http://localhost:19530", "secure": True, "server_pem_path": "/ca.pem"},
+        ],
+    )
+    def test_tls_settings_do_not_share_a_plaintext_connection(self, kwargs2):
+        """A client that asks for TLS must not reuse a plaintext channel to the same address."""
+        with patch("pymilvus.client.grpc_handler.GrpcHandler") as mock_handler_cls:
+            mock_handler_cls.side_effect = [
+                _make_sync_handler(get_server_type=Mock(return_value="milvus")),
+                _make_sync_handler(get_server_type=Mock(return_value="milvus")),
+            ]
+
+            plain = MilvusClient(uri="http://localhost:19530", token="test")
+            tls = MilvusClient(token="test", **kwargs2)
+
+            assert plain._handler is not tls._handler
+            assert mock_handler_cls.call_count == 2
+            assert mock_handler_cls.call_args.kwargs["secure"] is True
+
+            plain.close()
+            tls.close()
+
+    def test_same_tls_settings_share_a_connection(self):
+        with patch("pymilvus.client.grpc_handler.GrpcHandler") as mock_handler_cls:
+            mock_handler_cls.return_value = _make_sync_handler(
+                get_server_type=Mock(return_value="milvus")
+            )
+
+            client1 = MilvusClient(uri="https://localhost:19530", token="test")
+            client2 = MilvusClient(uri="http://localhost:19530", token="test", secure=True)
+
+            assert client1._handler is client2._handler
+            assert mock_handler_cls.call_count == 1
+
+            client1.close()
+            client2.close()
+
     def test_dedicated_mode(self):
         """Test dedicated mode creates separate connections."""
         with patch("pymilvus.client.grpc_handler.GrpcHandler") as mock_handler_cls:
