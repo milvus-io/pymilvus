@@ -2725,6 +2725,22 @@ class Prepare:
 
         offset = kwargs.get("offset")
         if offset is not None:
+            if isinstance(offset, bool) or not isinstance(offset, int):
+                msg = f"wrong type for offset, expect int, got {type(offset).__name__}"
+                raise ParamError(message=msg)
+            if offset < 0:
+                msg = f"offset must be non-negative, got {offset}"
+                raise ParamError(message=msg)
+            if offset > 0:
+                if limit is None:
+                    msg = (
+                        "offset cannot be used without limit in query(); "
+                        "provide a positive limit or use query_iterator() for unbounded pagination"
+                    )
+                    raise ParamError(message=msg)
+                if isinstance(limit, bool) or (isinstance(limit, int) and limit <= 0):
+                    msg = f"limit must be positive when offset is set, got {limit}"
+                    raise ParamError(message=msg)
             req.query_params.append(common_types.KeyValuePair(key="offset", value=str(offset)))
 
         timezone = kwargs.get("timezone")
