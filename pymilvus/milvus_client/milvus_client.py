@@ -720,6 +720,7 @@ class MilvusClient(BaseMilvusClient):
         Returns:
             List[dict]: A list of result dicts, vectors are not included.
         """
+        self._validate_query_kwargs(kwargs)
         if filter and not isinstance(filter, str):
             raise DataTypeNotMatchException(message=ExceptionsMessage.ExprType % type(filter))
 
