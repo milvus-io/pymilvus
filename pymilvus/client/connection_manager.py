@@ -55,6 +55,11 @@ def _parse_compression_algorithm(value: object) -> Optional[int]:
     return None
 
 
+# Handler kwargs that decide whether and how the channel uses TLS.
+_TLS_PATH_KWARGS = ("server_pem_path", "client_pem_path", "client_key_path", "ca_pem_path")
+PoolKey = Tuple[str, int, Optional[int], Optional[int], Tuple[Any, ...]]
+
+
 @dataclass
 class ConnectionConfig:
     """Configuration for a Milvus connection.
@@ -82,7 +87,7 @@ class ConnectionConfig:
         return f"{self.address}|{self.token}"
 
     @property
-    def pool_key(self) -> Tuple[str, int, Optional[int], Optional[int]]:
+    def pool_key(self) -> PoolKey:
         kwargs = self.get_handler_kwargs()
         options = kwargs.get("grpc_options", {})
         channel = kwargs.get("channel")
@@ -95,6 +100,11 @@ class ConnectionConfig:
             algorithm if algorithm is not None else grpc.Compression.NoCompression,
             mask,
             id(channel) if channel is not None else None,
+            (
+                kwargs.get("secure") is True,
+                kwargs.get("server_name") or "",
+                *(kwargs.get(name) or "" for name in _TLS_PATH_KWARGS),
+            ),
         )
 
     @property
@@ -580,7 +590,7 @@ class ConnectionManager:
 
     def __init__(self):
         self._lock = threading.RLock()
-        self._registry: Dict[Tuple[str, int, Optional[int], Optional[int]], ManagedConnection] = {}
+        self._registry: Dict[PoolKey, ManagedConnection] = {}
         self._dedicated: Dict[int, ManagedConnection] = {}  # handler_id -> ManagedConnection
 
     @classmethod
@@ -1020,7 +1030,7 @@ class AsyncConnectionManager:
         # the current thread. Deferring creation to the first async call avoids
         # RuntimeError when get_instance() is called from sync code.
         self._lock: Optional[asyncio.Lock] = None
-        self._registry: Dict[Tuple[str, int, Optional[int], Optional[int]], ManagedConnection] = {}
+        self._registry: Dict[PoolKey, ManagedConnection] = {}
         self._dedicated: Dict[int, ManagedConnection] = {}
 
     def _get_lock(self) -> asyncio.Lock:
