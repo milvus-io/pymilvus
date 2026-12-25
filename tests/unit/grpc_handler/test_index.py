@@ -62,6 +62,7 @@ class TestGrpcHandlerIndexOps:
 
     def test_get_index_state(self, handler):
         mock_idx = MagicMock()
+        mock_idx.index_name = "idx"
         mock_idx.state = 3  # Finished
         mock_idx.index_state_fail_reason = ""
         mock_resp = MagicMock()
@@ -76,10 +77,12 @@ class TestGrpcHandlerIndexOps:
 
     def test_get_index_state_with_field_name(self, handler):
         mock_idx1 = MagicMock()
+        mock_idx1.index_name = "idx1"
         mock_idx1.field_name = "vec1"
         mock_idx1.state = 1
         mock_idx1.index_state_fail_reason = ""
         mock_idx2 = MagicMock()
+        mock_idx2.index_name = "idx2"
         mock_idx2.field_name = "vec2"
         mock_idx2.state = 3
         mock_idx2.index_state_fail_reason = ""
@@ -90,7 +93,7 @@ class TestGrpcHandlerIndexOps:
         mock_resp.index_descriptions = [mock_idx1, mock_idx2]
         handler._stub.DescribeIndex.return_value = mock_resp
 
-        state, _reason = handler.get_index_state("coll", "idx", field_name="vec2")
+        state, _reason = handler.get_index_state("coll", "", field_name="vec2")
         assert state == 3
 
     def test_get_index_build_progress(self, handler):
@@ -111,6 +114,7 @@ class TestGrpcHandlerIndexOps:
 
     def test_wait_for_creating_index_complete(self, handler):
         mock_idx = MagicMock()
+        mock_idx.index_name = "idx"
         mock_idx.state = 3  # Finished
         mock_idx.index_state_fail_reason = ""
         mock_resp = MagicMock()
@@ -126,6 +130,7 @@ class TestGrpcHandlerIndexOps:
 
     def test_wait_for_creating_index_failed(self, handler):
         mock_idx = MagicMock()
+        mock_idx.index_name = "idx"
         mock_idx.state = 4  # Failed
         mock_idx.index_state_fail_reason = "Build failed"
         mock_resp = MagicMock()

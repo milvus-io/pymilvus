@@ -2474,10 +2474,17 @@ class Prepare:
 
     @classmethod
     def describe_index_request(
-        cls, collection_name: str, index_name: str, timestamp: Optional[int] = None
+        cls,
+        collection_name: str,
+        index_name: str,
+        timestamp: Optional[int] = None,
+        field_name: str = "",
     ):
         return milvus_types.DescribeIndexRequest(
-            collection_name=collection_name, index_name=index_name, timestamp=timestamp
+            collection_name=collection_name,
+            field_name=field_name,
+            index_name=index_name,
+            timestamp=timestamp,
         )
 
     @classmethod
