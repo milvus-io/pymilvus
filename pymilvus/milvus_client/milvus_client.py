@@ -4115,9 +4115,13 @@ class MilvusClient(BaseMilvusClient):
 
 
 class MilvusClientSession:
-    """DQL session bound to a cluster id and backed by a parent MilvusClient.
+    """Session bound to a cluster id and backed by a parent MilvusClient.
 
-    Zilliz Cloud only.
+    Supports the DQL methods plus ``load_collection`` / ``get_load_state`` so
+    callers can wake a suspended on-demand cluster with an asynchronous load
+    request and poll readiness instead of timing out on the first search.
+    
+        Zilliz Cloud only.
     """
 
     def __init__(self, parent: MilvusClient, cluster_id: str) -> None:
@@ -4200,3 +4204,11 @@ class MilvusClientSession:
     def get(self, *args, **kwargs):
         self._ensure_open()
         return self._parent.get(*args, **self._with_cluster_id(kwargs))
+
+    def load_collection(self, *args, **kwargs):
+        self._ensure_open()
+        return self._parent.load_collection(*args, **self._with_cluster_id(kwargs))
+
+    def get_load_state(self, *args, **kwargs):
+        self._ensure_open()
+        return self._parent.get_load_state(*args, **self._with_cluster_id(kwargs))
