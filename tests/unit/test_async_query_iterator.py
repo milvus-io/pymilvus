@@ -109,6 +109,8 @@ async def test_async_for_matches_sync_batches_and_stops_at_limit():
     batches = [batch async for batch in iterator]
     assert batches == [[{"pk": 1}, {"pk": 2}], [{"pk": 3}]]
     assert iterator.get_cursor().int_pk == 3
+    assert await iterator.next() == []
+    assert handler.query.await_count == 3
     await iterator.close()
 
     sync_handler = Mock()
@@ -116,6 +118,7 @@ async def test_async_for_matches_sync_batches_and_stops_at_limit():
     sync_handler.query.side_effect = [ExtraList([], extra={ITERATOR_SESSION_TS_FIELD: 123}), *pages]
     sync = QueryIterator(sync_handler, None, "items", 2, 3, "score > 0", schema=_SCHEMA)
     assert list(iter(sync.next, [])) == batches
+    assert sync.next() == []
     assert sync_handler.query.call_args_list == handler.query.await_args_list
     sync.close()
 
@@ -135,7 +138,7 @@ async def test_cached_pages_advance_cursor_without_rpc_and_close_releases_cache(
 
 
 async def test_offset_seek_stops_on_empty_response_and_carries_element_cursor():
-    handler = _handler([{"pk": 9, OFFSET: 1}, {"pk": 10, OFFSET: 0}], [], [])
+    handler = _handler([{"pk": 9, OFFSET: 1}, {"pk": 10, OFFSET: 0}], [])
     iterator = await _iterator(
         handler,
         expr=_ELEMENT_FILTER,
@@ -143,17 +146,17 @@ async def test_offset_seek_stops_on_empty_response_and_carries_element_cursor():
     )
     assert iterator.get_cursor().last_element_offset == 0
     assert await iterator.next() == []
+    assert await iterator.next() == []
     await iterator.close()
 
-    _, first, second, page = handler.query.await_args_list
+    _, first, second = handler.query.await_args_list
     assert first.kwargs[MILVUS_LIMIT] == MAX_BATCH_SIZE
     assert second.kwargs[MILVUS_LIMIT] == MAX_BATCH_SIZE - 1
     assert QUERY_ITER_LAST_PK not in first.kwargs
-    for request in (second, page):
-        assert request.kwargs["expr"] == f"pk >= 10 and ({_ELEMENT_FILTER})"
-        assert request.kwargs[QUERY_ITER_LAST_PK] == 10
-        assert request.kwargs[QUERY_ITER_LAST_ELEMENT_OFFSET] == 0
-        assert request.kwargs[OFFSET] == 0
+    assert second.kwargs["expr"] == f"pk >= 10 and ({_ELEMENT_FILTER})"
+    assert second.kwargs[QUERY_ITER_LAST_PK] == 10
+    assert second.kwargs[QUERY_ITER_LAST_ELEMENT_OFFSET] == 0
+    assert second.kwargs[OFFSET] == 0
 
 
 @pytest.mark.parametrize(
@@ -315,3 +318,62 @@ async def test_async_grpc_handler_probe_seek_and_page(mock_async_stub, monkeypat
         assert params[MILVUS_LIMIT] == limit
         assert params[REDUCE_STOP_FOR_BEST] == ("False" if request is seek else "True")
         assert params[ITERATOR_FIELD] == ("False" if request is seek and not rls else "True")
+
+
+async def test_next_after_exhaustion_makes_no_further_queries():
+    handler = _handler([{"pk": 1}], [])
+    iterator = await _iterator(handler)
+    assert await iterator.next() == [{"pk": 1}]
+    assert await iterator.next() == []
+    assert await iterator.next() == []
+    assert await iterator.next() == []
+    assert handler.query.await_count == 3
+    await iterator.close()
+
+
+async def test_empty_collection_yields_no_batches_and_stops_querying():
+    handler = _handler([])
+    iterator = await _iterator(handler)
+    assert [batch async for batch in iterator] == []
+    assert await iterator.next() == []
+    assert handler.query.await_count == 2
+    await iterator.close()
+
+
+async def test_limit_zero_yields_no_batches_without_page_query():
+    handler = _handler([{"pk": 1}])
+    iterator = await _iterator(handler, limit=0, rpc_options={OFFSET: 5})
+    assert [batch async for batch in iterator] == []
+    assert await iterator.next() == []
+    assert handler.query.await_count == 1
+    await iterator.close()
+
+
+async def test_offset_seek_carries_element_cursor_to_page():
+    handler = _handler([{"pk": 9, OFFSET: 1}, {"pk": 10, OFFSET: 0}], [{"pk": 10, OFFSET: 1}])
+    iterator = await _iterator(
+        handler,
+        expr=_ELEMENT_FILTER,
+        rpc_options={OFFSET: 2},
+    )
+    assert iterator.get_cursor().last_element_offset == 0
+    assert await iterator.next() == [{"pk": 10, OFFSET: 1}]
+    await iterator.close()
+
+    _, seek, page = handler.query.await_args_list
+    assert seek.kwargs[MILVUS_LIMIT] == 2
+    assert page.kwargs["expr"] == f"pk >= 10 and ({_ELEMENT_FILTER})"
+    assert page.kwargs[QUERY_ITER_LAST_PK] == 10
+    assert page.kwargs[QUERY_ITER_LAST_ELEMENT_OFFSET] == 0
+    assert page.kwargs[OFFSET] == 0
+
+
+async def test_hitting_limit_releases_cached_surplus_rows():
+    rows = [{"pk": i} for i in range(6)]
+    handler = _handler(rows)
+    iterator = await _iterator(handler, batch_size=2, limit=2)
+    assert await iterator.next() == rows[:2]
+    assert iterator_cache.fetch_cache(iterator._cache_id_in_use) is None
+    assert await iterator.next() == []
+    assert handler.query.await_count == 2
+    await iterator.close()
