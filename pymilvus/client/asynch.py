@@ -204,7 +204,11 @@ class MutationFuture(Future):
 class CreateIndexFuture(Future):
     def on_response(self, response: Any):
         check_status(response)
-        return Status(response.code, response.reason)
+        return Status(
+            response.code,
+            response.reason,
+            extra_info=getattr(response, "extra_info", None),
+        )
 
 
 class CreateFlatIndexFuture(AbstractFuture):

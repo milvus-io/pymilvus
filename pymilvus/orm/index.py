@@ -13,6 +13,7 @@
 import copy
 from typing import Dict, Optional, TypeVar
 
+from pymilvus.client.index_utils import extract_created_index_name
 from pymilvus.decorators import deprecated_class
 from pymilvus.exceptions import CollectionNotExistException, ExceptionsMessage
 from pymilvus.settings import Config
@@ -80,14 +81,17 @@ class Index:
             return
 
         conn, context = self._get_connection(**kwargs)
-        conn.create_index(
+        status = conn.create_index(
             self._collection.name, self._field_name, self._index_params, context=context, **kwargs
         )
-        indexes = conn.list_indexes(self._collection.name, context=context)
-        for index in indexes:
-            if index.field_name == self._field_name:
-                self._index_name = index.index_name
-                break
+        if not self._index_name:
+            self._index_name = extract_created_index_name(status)
+        if not self._index_name:
+            indexes = conn.list_indexes(self._collection.name, context=context)
+            for index in indexes:
+                if index.field_name == self._field_name:
+                    self._index_name = index.index_name
+                    break
 
     def _get_connection(self, **kwargs):
         return self._collection._get_connection(**kwargs)

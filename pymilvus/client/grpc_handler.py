@@ -74,6 +74,7 @@ from .dql import (
     unpack_execute_dql_response,
 )
 from .embedding_list import EmbeddingList
+from .index_utils import extract_created_index_name, resolve_index_state
 from .prepare import Prepare
 from .search_request import (
     SearchRequest,
@@ -1813,12 +1814,20 @@ class GrpcHandler:
         )
 
         if _async:
+            index_future = CreateIndexFuture(future)
 
             def _check():
                 if kwargs.get("sync", True):
+                    # Use server-resolved index_name from Status.extra_info when available.
+                    # Do NOT hardcode server default index naming rules in the SDK; older
+                    # servers without extra_info["index_name"] fall back to waiting for all
+                    # matching indexes on field_name.
+                    resolved_index_name = index_name or extract_created_index_name(
+                        index_future._response
+                    )
                     index_success, fail_reason = self.wait_for_creating_index(
                         collection_name=collection_name,
-                        index_name=index_name,
+                        index_name=resolved_index_name,
                         timeout=timeout,
                         field_name=field_name,
                         context=context,
@@ -1827,7 +1836,6 @@ class GrpcHandler:
                     if not index_success:
                         raise MilvusException(message=fail_reason)
 
-            index_future = CreateIndexFuture(future)
             index_future.add_callback(_check)
             user_cb = kwargs.get("_callback")
             if user_cb:
@@ -1837,10 +1845,15 @@ class GrpcHandler:
         status = future.result()
         check_status(status)
 
+        # Use server-resolved index_name from Status.extra_info when available.
+        # Do NOT hardcode server default index naming rules in the SDK; older
+        # servers without extra_info["index_name"] fall back to waiting for all
+        # matching indexes on field_name.
+        resolved_index_name = index_name or extract_created_index_name(status)
         if kwargs.get("sync", True):
             index_success, fail_reason = self.wait_for_creating_index(
                 collection_name=collection_name,
-                index_name=index_name,
+                index_name=resolved_index_name,
                 timeout=timeout,
                 field_name=field_name,
                 context=context,
@@ -1849,7 +1862,11 @@ class GrpcHandler:
             if not index_success:
                 raise MilvusException(message=fail_reason)
 
-        return Status(status.code, status.reason)
+        return Status(
+            status.code,
+            status.reason,
+            extra_info=getattr(status, "extra_info", None),
+        )
 
     @retry_on_rpc_failure()
     def alter_index_properties(
@@ -1976,24 +1993,24 @@ class GrpcHandler:
         context: Optional[CallContext] = None,
         **kwargs,
     ):
-        request = Prepare.describe_index_request(collection_name, index_name, timestamp)
+        field_name = kwargs.pop("field_name", "")
+        request = Prepare.describe_index_request(
+            collection_name,
+            index_name,
+            timestamp,
+            field_name=field_name if not index_name else "",
+        )
         response = self._stub.DescribeIndex(
             request, timeout=timeout, metadata=_api_level_md(context)
         )
         status = response.status
         check_status(status)
 
-        if len(response.index_descriptions) == 1:
-            index_desc = response.index_descriptions[0]
-            return index_desc.state, index_desc.index_state_fail_reason
-        # just for create_index.
-        field_name = kwargs.pop("field_name", "")
-        if field_name != "":
-            for index_desc in response.index_descriptions:
-                if index_desc.field_name == field_name:
-                    return index_desc.state, index_desc.index_state_fail_reason
-
-        raise AmbiguousIndexName(message=ExceptionsMessage.AmbiguousIndexName)
+        return resolve_index_state(
+            response.index_descriptions,
+            index_name=index_name,
+            field_name=field_name,
+        )
 
     @retry_on_rpc_failure()
     def wait_for_creating_index(
@@ -2004,6 +2021,10 @@ class GrpcHandler:
         context: Optional[CallContext] = None,
         **kwargs,
     ):
+        """Poll index build state until completion, failure, or ``timeout`` seconds.
+
+        Supports both ``int`` and ``float`` values for ``timeout``.
+        """
         timestamp = self.alloc_timestamp(context=context)
         start = time.time()
         while True:
@@ -2021,7 +2042,12 @@ class GrpcHandler:
             if state == IndexState.Failed:
                 return False, fail_reason
             end = time.time()
-            if isinstance(timeout, int) and end - start > timeout:
+            if (
+                timeout is not None
+                and not isinstance(timeout, bool)
+                and isinstance(timeout, (int, float))
+                and end - start > timeout
+            ):
                 msg = (
                     f"collection {collection_name} create index {index_name} timeout in {timeout}s"
                 )
