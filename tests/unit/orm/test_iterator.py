@@ -550,6 +550,96 @@ class TestQueryIteratorNext:
 
         assert caught.value is error
 
+    def test_next_after_exhaustion_makes_no_further_queries(self):
+        conn = _make_mock_conn(session_ts=100)
+        qi = QueryIterator(
+            handler=conn,
+            context=None,
+            collection_name="test",
+            batch_size=10,
+            expr="pk > 0",
+            output_fields=["pk"],
+            schema=_SCHEMA_DICT,
+        )
+        conn.query.side_effect = [[{"pk": 1}], []]
+        assert qi.next() == [{"pk": 1}]
+        assert qi.next() == []
+        assert qi.next() == []
+        assert qi.next() == []
+        assert conn.query.call_count == 3
+
+    def test_python_iterator_protocol_raises_stop_iteration(self):
+        conn = _make_mock_conn(session_ts=100)
+        qi = QueryIterator(
+            handler=conn,
+            context=None,
+            collection_name="test",
+            batch_size=2,
+            expr="pk > 0",
+            output_fields=["pk"],
+            schema=_SCHEMA_DICT,
+        )
+        conn.query.side_effect = [[{"pk": 1}, {"pk": 2}], [{"pk": 3}], []]
+        assert iter(qi) is qi
+        assert list(qi) == [[{"pk": 1}, {"pk": 2}], [{"pk": 3}]]
+        with pytest.raises(StopIteration):
+            next(qi)
+        assert qi.next() == []
+        assert conn.query.call_count == 4
+
+    def test_empty_collection_for_loop_and_no_requery(self):
+        conn = _make_mock_conn(session_ts=100)
+        qi = QueryIterator(
+            handler=conn,
+            context=None,
+            collection_name="test",
+            batch_size=10,
+            expr="pk > 0",
+            output_fields=["pk"],
+            schema=_SCHEMA_DICT,
+        )
+        conn.query.side_effect = [[]]
+        assert list(qi) == []
+        assert qi.next() == []
+        assert conn.query.call_count == 2
+
+    def test_limit_zero_yields_nothing_without_page_query(self):
+        conn = _make_mock_conn(session_ts=100)
+        qi = QueryIterator(
+            handler=conn,
+            context=None,
+            collection_name="test",
+            batch_size=10,
+            limit=0,
+            expr="pk > 0",
+            output_fields=["pk"],
+            schema=_SCHEMA_DICT,
+        )
+        assert list(qi) == []
+        assert qi.next() == []
+        assert conn.query.call_count == 1
+
+    def test_offset_seek_drained_latches_exhausted(self):
+        conn = _make_mock_conn(session_ts=100)
+        init_res = Mock()
+        init_res.__len__ = Mock(return_value=0)
+        init_res.__getitem__ = lambda s, k: [][k]
+        init_res.extra = {ITERATOR_SESSION_TS_FIELD: 100}
+        conn.query.side_effect = [init_res, []]
+        qi = QueryIterator(
+            handler=conn,
+            context=None,
+            collection_name="test",
+            batch_size=10,
+            expr="pk > 0",
+            output_fields=["pk"],
+            schema=_SCHEMA_DICT,
+            rpc_options={OFFSET: 5},
+        )
+        assert qi.next() == []
+        assert list(qi) == []
+        assert conn.query.call_count == 2
+
 
 class TestQueryIteratorClose:
     def test_close_releases_cache(self):
@@ -1258,7 +1348,8 @@ class TestQueryIteratorSeekToOffset:
         )
         conn.query.side_effect = None
         conn.query.return_value = []
-        qi.next()
+        assert qi.next() == []
+        assert conn.query.call_count == 2
         assert conn.query.call_args.kwargs[OFFSET] == 0
 
     def test_seek_offset_skipped_when_next_id_set(self):
