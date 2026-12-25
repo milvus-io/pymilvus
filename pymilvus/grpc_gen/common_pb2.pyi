@@ -174,6 +174,7 @@ class MsgType(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
     CreateSegment: _ClassVar[MsgType]
     Import: _ClassVar[MsgType]
     FlushAll: _ClassVar[MsgType]
+    Update: _ClassVar[MsgType]
     Search: _ClassVar[MsgType]
     SearchResult: _ClassVar[MsgType]
     GetIndexState: _ClassVar[MsgType]
@@ -617,6 +618,7 @@ FlushSegment: MsgType
 CreateSegment: MsgType
 Import: MsgType
 FlushAll: MsgType
+Update: MsgType
 Search: MsgType
 SearchResult: MsgType
 GetIndexState: MsgType

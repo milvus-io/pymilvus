@@ -26,6 +26,7 @@ from .embedding_list import EmbeddingList
 from .prepare import Prepare
 from .search_aggregation import SearchAggregation
 from .search_result import SearchResult
+from .types import ExplainFormat, ExplainLevel, extract_explain_result
 
 logger = logging.getLogger(__name__)
 
@@ -95,6 +96,10 @@ class SearchRequest(DQLRequest[SearchResult]):
     strict_cast: Optional[bool] = None
     timezone: Optional[str] = None
     time_fields: Optional[Any] = None
+    index_hints: Optional[Sequence[str]] = None
+    index_hint_strict: Optional[bool] = None
+    explain: Optional[Union[bool, str, ExplainLevel]] = None
+    explain_format: Optional[Union[str, ExplainFormat]] = None
     schema: Optional[dict] = None
 
     def __init__(  # noqa: PLR0913 - closed, keyword-only search options on Python 3.9
@@ -129,6 +134,10 @@ class SearchRequest(DQLRequest[SearchResult]):
         strict_cast: Optional[bool] = None,
         timezone: Optional[str] = None,
         time_fields: Optional[Any] = None,
+        index_hints: Optional[Sequence[str]] = None,
+        index_hint_strict: Optional[bool] = None,
+        explain: Optional[Union[bool, str, ExplainLevel]] = None,
+        explain_format: Optional[Union[str, ExplainFormat]] = None,
         consistency_level: Optional[Union[int, str]] = None,
         schema: Optional[dict] = None,
     ) -> None:
@@ -168,6 +177,14 @@ class SearchRequest(DQLRequest[SearchResult]):
             "highlighter", self.highlighter, (LexicalHighlighter, SemanticHighlighter)
         )
         validate_noneable_param("search_aggregation", self.search_aggregation, SearchAggregation)
+        if self.index_hints is not None:
+            Prepare._encode_index_hints(self.index_hints)
+        if self.index_hint_strict is not None:
+            Prepare._encode_index_hint_strict(self.index_hint_strict)
+        if self.explain is not None:
+            Prepare._encode_explain(self.explain)
+        if self.explain_format is not None:
+            Prepare._encode_explain_format(self.explain_format)
         ids, data = self._inputs()
         if ids is not None:
             validate_param("ids", ids, list)
@@ -219,6 +236,10 @@ class SearchRequest(DQLRequest[SearchResult]):
             "timezone": self.timezone,
             "time_fields": self.time_fields,
             "search_aggregation": self.search_aggregation,
+            "index_hints": self.index_hints,
+            "index_hint_strict": self.index_hint_strict,
+            "explain": self.explain,
+            "explain_format": self.explain_format,
         }
         return {name: value for name, value in options.items() if value is not None}
 
@@ -297,6 +318,7 @@ class SearchRequest(DQLRequest[SearchResult]):
                 round_decimal=self.round_decimal,
                 status=search.status if search.status.extra_info else dql_result.status,
                 session_ts=search.session_ts,
+                explain=extract_explain_result(search),
             )
         )
 

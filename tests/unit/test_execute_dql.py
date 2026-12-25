@@ -270,6 +270,10 @@ class TestSearchRequest:
             "strict_cast",
             "timezone",
             "time_fields",
+            "index_hints",
+            "index_hint_strict",
+            "explain",
+            "explain_format",
             "schema",
         }
         assert set(params) == {field.name for field in fields(SearchRequest)} == expected

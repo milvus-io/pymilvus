@@ -4,7 +4,7 @@ from typing import TYPE_CHECKING, Any, Mapping, Protocol
 
 from pymilvus.client.constants import COLLECTION_ID, UNLIMITED
 
-from .query_iterator import _QueryIteratorBase
+from .query_iterator import _QueryIteratorBase, reject_iterator_explain
 
 if TYPE_CHECKING:
     from pymilvus.client.call_context import CallContext
@@ -46,6 +46,7 @@ class AsyncQueryIterator(_QueryIteratorBase):
         rpc_options: Mapping[str, Any] | None = None,
     ) -> AsyncQueryIterator:
         cls._validate_batch_size(batch_size)
+        reject_iterator_explain(rpc_options or {}, iterator_name="async_query_iterator")
         # A schema obtained through _get_schema can already include the collection ID.
         collection = schema
         if collection is None or COLLECTION_ID not in collection:

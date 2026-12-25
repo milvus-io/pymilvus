@@ -43,7 +43,13 @@ from .check import (
     is_legal_host,
     is_legal_port,
 )
-from .constants import ITERATOR_SESSION_TS_FIELD
+from .constants import (
+    EXPLAIN,
+    EXPLAIN_FORMAT,
+    INDEX_HINT_STRICT,
+    INDEX_HINTS,
+    ITERATOR_SESSION_TS_FIELD,
+)
 from .dql import (
     DQLRequest,
     DQLResult,
@@ -79,6 +85,7 @@ from .types import (
     SnapshotInfo,
     State,
     Status,
+    extract_explain_result,
     get_extra_info,
     log_unanswered_request_nodes,
     parse_cancel_requests_result,
@@ -1034,6 +1041,7 @@ class AsyncGrpcHandler:
             round_decimal,
             status=response.status,
             session_ts=response.session_ts,
+            explain=extract_explain_result(response),
         )
 
     async def _execute_hybrid_search(
@@ -1048,7 +1056,12 @@ class AsyncGrpcHandler:
         )
         check_status(response.status)
         round_decimal = kwargs.get("round_decimal", -1)
-        return SearchResult(response.results, round_decimal, status=response.status)
+        return SearchResult(
+            response.results,
+            round_decimal,
+            status=response.status,
+            explain=extract_explain_result(response),
+        )
 
     @retry_on_rpc_failure()
     async def _send_execute_dql_rpc(
@@ -1235,6 +1248,14 @@ class AsyncGrpcHandler:
             data = req.data
             req_kwargs = dict(kwargs)
             req_kwargs.pop("function_chains", None)
+            req_kwargs.pop(EXPLAIN, None)
+            req_kwargs.pop(EXPLAIN_FORMAT, None)
+            req_kwargs.pop(INDEX_HINTS, None)
+            req_kwargs.pop(INDEX_HINT_STRICT, None)
+            if req.index_hints is not None:
+                req_kwargs[INDEX_HINTS] = req.index_hints
+            if req.index_hint_strict is not None:
+                req_kwargs[INDEX_HINT_STRICT] = req.index_hint_strict
             # Convert EmbeddingList to flat array if present
             if isinstance(data, list) and len(data) > 0 and isinstance(data[0], EmbeddingList):
                 data = [emb_list.to_flat_array() for emb_list in data]
@@ -1629,6 +1650,7 @@ class AsyncGrpcHandler:
             extra=extra_dict,
             dynamic_fields=dynamic_fields,
             strict_float32=strict_float32,
+            explain=extract_explain_result(response),
         )
 
     @retry_on_rpc_failure()

@@ -66,7 +66,13 @@ from .check import (
     is_legal_host,
     is_legal_port,
 )
-from .constants import ITERATOR_SESSION_TS_FIELD
+from .constants import (
+    EXPLAIN,
+    EXPLAIN_FORMAT,
+    INDEX_HINT_STRICT,
+    INDEX_HINTS,
+    ITERATOR_SESSION_TS_FIELD,
+)
 from .dql import (
     DQLRequest,
     DQLResult,
@@ -90,6 +96,7 @@ from .types import (
     CompactionPlans,
     CompactionState,
     DatabaseInfo,
+    ExtraList,
     FileResourceInfo,
     GrantInfo,
     Group,
@@ -111,6 +118,7 @@ from .types import (
     State,
     Status,
     UserInfo,
+    extract_explain_result,
     get_extra_info,
     log_unanswered_request_nodes,
     parse_cancel_requests_result,
@@ -1425,6 +1433,7 @@ class GrpcHandler:
                 round_decimal,
                 status=response.status,
                 session_ts=response.session_ts,
+                explain=extract_explain_result(response),
             )
         except Exception as e:
             if kwargs.get("_async", False):
@@ -1455,7 +1464,12 @@ class GrpcHandler:
                 raise MilvusException(message="Received None response from server during search")
             check_status(response.status)
             round_decimal = kwargs.get("round_decimal", -1)
-            return SearchResult(response.results, round_decimal, status=response.status)
+            return SearchResult(
+                response.results,
+                round_decimal,
+                status=response.status,
+                explain=extract_explain_result(response),
+            )
 
         except Exception as e:
             if kwargs.get("_async", False):
@@ -1648,6 +1662,14 @@ class GrpcHandler:
             data = req.data
             req_kwargs = dict(kwargs)
             req_kwargs.pop("function_chains", None)
+            req_kwargs.pop(EXPLAIN, None)
+            req_kwargs.pop(EXPLAIN_FORMAT, None)
+            req_kwargs.pop(INDEX_HINTS, None)
+            req_kwargs.pop(INDEX_HINT_STRICT, None)
+            if req.index_hints is not None:
+                req_kwargs[INDEX_HINTS] = req.index_hints
+            if req.index_hint_strict is not None:
+                req_kwargs[INDEX_HINT_STRICT] = req.index_hint_strict
             if isinstance(data, list) and data and isinstance(data[0], EmbeddingList):
                 data = [emb_list.to_flat_array() for emb_list in data]
                 req_kwargs["is_embedding_list"] = True
@@ -2499,8 +2521,9 @@ class GrpcHandler:
         )
 
         response = self._stub.Query(request, timeout=timeout, metadata=_api_level_md(context))
+        explain = extract_explain_result(response)
         if Status.EMPTY_COLLECTION in {response.status.code, response.status.error_code}:
-            return []
+            return ExtraList([], explain=explain) if explain is not None else []
         check_status(response.status)
 
         num_fields = len(response.fields_data)
@@ -2556,6 +2579,7 @@ class GrpcHandler:
             extra=extra_dict,
             dynamic_fields=dynamic_fields,
             strict_float32=strict_float32,
+            explain=explain,
         )
 
     @retry_on_rpc_failure()

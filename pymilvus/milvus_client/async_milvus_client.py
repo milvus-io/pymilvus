@@ -21,7 +21,15 @@ from typing import (
 from pymilvus.client import type_info
 from pymilvus.client.abstract import AnnSearchRequest, BaseRanker
 from pymilvus.client.connection_manager import AsyncConnectionManager, ConnectionConfig
-from pymilvus.client.constants import CLUSTER_ID, DEFAULT_CONSISTENCY_LEVEL, UNLIMITED
+from pymilvus.client.constants import (
+    CLUSTER_ID,
+    DEFAULT_CONSISTENCY_LEVEL,
+    EXPLAIN,
+    EXPLAIN_FORMAT,
+    INDEX_HINT_STRICT,
+    INDEX_HINTS,
+    UNLIMITED,
+)
 from pymilvus.client.dql import (
     DQLRequest,
     DQLResult,
@@ -36,6 +44,8 @@ from pymilvus.client.types import (
     CancelRequestsResult,
     CompactionPlans,
     ExceptionsMessage,
+    ExplainFormat,
+    ExplainLevel,
     FunctionType,
     ListRunningRequestsResult,
     LoadState,
@@ -662,6 +672,11 @@ class AsyncMilvusClient(BaseMilvusClient):
         timeout: Optional[float] = None,
         partition_names: Optional[List[str]] = None,
         function_chains: Optional[Union[FunctionChain, List[FunctionChain]]] = None,
+        *,
+        index_hints: Optional[Sequence[str]] = None,
+        index_hint_strict: Optional[bool] = None,
+        explain: Optional[Union[bool, str, ExplainLevel]] = None,
+        explain_format: Optional[Union[str, ExplainFormat]] = None,
         **kwargs,
     ) -> List[List[dict]]:
         """Run hybrid search with optional per-request function chains.
@@ -670,10 +685,34 @@ class AsyncMilvusClient(BaseMilvusClient):
         ``function_chains`` here for top-level L2 fusion. Nested chains support
         legacy rankers or top-level L2, but not a Function ranker. Supported
         per-request stages are determined by the server.
+
+        Keyword Args:
+            index_hints (Sequence[str], optional): Default scalar index names to prefer
+                for sub-requests unless overridden on an individual ``AnnSearchRequest``
+                (passing ``[]`` on a sub-request opts out). Ignored by servers without
+                query-hint support.
+            index_hint_strict (bool, optional): Whether missing or unusable hinted scalar
+                indexes fail the request instead of falling back. Setting ``True`` without
+                hints is rejected by servers with query-hint support; older servers
+                silently ignore this parameter.
+            explain (bool | str | ExplainLevel, optional): Request execution explain
+                output attached to ``result.explain``. ``"detail"`` /
+                ``ExplainLevel.DETAIL`` requires server support for detailed explain;
+                servers without explain support return ``result.explain is None``.
+            explain_format (str | ExplainFormat, optional): Output encoding for
+                ``result.explain.text`` (``"text"`` or ``"json"``).
         """
         validate_param("collection_name", collection_name, str)
         conn = await self._get_connection()
         kwargs = self._with_cluster_id(kwargs)
+        if index_hints is not None:
+            kwargs[INDEX_HINTS] = index_hints
+        if index_hint_strict is not None:
+            kwargs[INDEX_HINT_STRICT] = index_hint_strict
+        if explain is not None:
+            kwargs[EXPLAIN] = explain
+        if explain_format is not None:
+            kwargs[EXPLAIN_FORMAT] = explain_format
         return await conn.hybrid_search(
             collection_name,
             reqs,
@@ -704,6 +743,11 @@ class AsyncMilvusClient(BaseMilvusClient):
         highlighter: Optional[Highlighter] = None,
         ids: Optional[Union[List[int], List[str], str, int]] = None,
         search_aggregation: Optional[SearchAggregation] = None,
+        *,
+        index_hints: Optional[Sequence[str]] = None,
+        index_hint_strict: Optional[bool] = None,
+        explain: Optional[Union[bool, str, ExplainLevel]] = None,
+        explain_format: Optional[Union[str, ExplainFormat]] = None,
         **kwargs,
     ) -> List[List[dict]]:
         """Search a collection or execute a reusable SearchRequest.
@@ -735,6 +779,17 @@ class AsyncMilvusClient(BaseMilvusClient):
             search_aggregation (SearchAggregation, optional): Hierarchical bucket aggregation spec.
                 Mutually exclusive with group_by_field. When set, `limit` is ignored and the root
                 SearchAggregation.size controls top-level bucket count.
+            index_hints (Sequence[str], optional): Scalar index names to prefer during filter
+                execution. Ignored by servers without query-hint support.
+            index_hint_strict (bool, optional): Whether missing or unusable hinted scalar indexes
+                fail the search instead of falling back. Setting ``True`` without hints is rejected
+                by servers with query-hint support; older servers silently ignore this parameter.
+            explain (bool | str | ExplainLevel, optional): Request execution explain output
+                attached to ``result.explain``. ``"detail"`` / ``ExplainLevel.DETAIL`` requires
+                server support for detailed explain; servers without explain support return
+                ``result.explain is None``.
+            explain_format (str | ExplainFormat, optional): Output encoding for
+                ``result.explain.text`` (``"text"`` or ``"json"``).
 
         Returns:
             List[List[dict]]: A nested list of dicts containing the result data. Embeddings are
@@ -743,6 +798,14 @@ class AsyncMilvusClient(BaseMilvusClient):
         validate_param("collection_name", collection_name, str)
         conn = await self._get_connection()
         kwargs = self._with_cluster_id(kwargs)
+        if index_hints is not None:
+            kwargs[INDEX_HINTS] = index_hints
+        if index_hint_strict is not None:
+            kwargs[INDEX_HINT_STRICT] = index_hint_strict
+        if explain is not None:
+            kwargs[EXPLAIN] = explain
+        if explain_format is not None:
+            kwargs[EXPLAIN_FORMAT] = explain_format
         return await conn.search(
             collection_name=collection_name,
             anns_field=anns_field or "",
@@ -785,6 +848,11 @@ class AsyncMilvusClient(BaseMilvusClient):
         highlighter: Optional[Highlighter] = None,
         ids: Optional[Union[List[int], List[str], str, int]] = None,
         search_aggregation: Optional[SearchAggregation] = None,
+        *,
+        index_hints: Optional[Sequence[str]] = None,
+        index_hint_strict: Optional[bool] = None,
+        explain: Optional[Union[bool, str, ExplainLevel]] = None,
+        explain_format: Optional[Union[str, ExplainFormat]] = None,
         **kwargs,
     ) -> List[List[dict]]: ...
 
@@ -874,12 +942,30 @@ class AsyncMilvusClient(BaseMilvusClient):
         ids: Optional[Union[List, str, int]] = None,
         partition_names: Optional[List[str]] = None,
         function_chains: Optional[Union[FunctionChain, List[FunctionChain]]] = None,
+        *,
+        index_hints: Optional[Sequence[str]] = None,
+        index_hint_strict: Optional[bool] = None,
+        explain: Optional[Union[bool, str, ExplainLevel]] = None,
+        explain_format: Optional[Union[str, ExplainFormat]] = None,
         **kwargs,
     ) -> List[dict]:
         """Query rows, optionally applying one QUERY_SCAN function chain.
 
         Requires server support; older servers may ignore function_chains. Exported
         output_columns are returned alongside ordinary output_fields.
+
+        Keyword Args:
+            index_hints (Sequence[str], optional): Scalar index names to prefer during query
+                execution. Ignored by servers without query-hint support.
+            index_hint_strict (bool, optional): Whether missing or unusable hinted scalar indexes
+                fail the query instead of falling back. Setting ``True`` without hints is rejected
+                by servers with query-hint support; older servers silently ignore this parameter.
+            explain (bool | str | ExplainLevel, optional): Request execution explain output
+                attached to ``result.explain``. ``"detail"`` / ``ExplainLevel.DETAIL`` requires
+                server support for detailed explain; servers without explain support return
+                ``result.explain is None``.
+            explain_format (str | ExplainFormat, optional): Output encoding for
+                ``result.explain.text`` (``"text"`` or ``"json"``).
         """
         if filter and not isinstance(filter, str):
             raise DataTypeNotMatchException(message=ExceptionsMessage.ExprType % type(filter))
@@ -908,6 +994,14 @@ class AsyncMilvusClient(BaseMilvusClient):
             output_fields = ["*"]
 
         kwargs = self._with_cluster_id(kwargs)
+        if index_hints is not None:
+            kwargs[INDEX_HINTS] = index_hints
+        if index_hint_strict is not None:
+            kwargs[INDEX_HINT_STRICT] = index_hint_strict
+        if explain is not None:
+            kwargs[EXPLAIN] = explain
+        if explain_format is not None:
+            kwargs[EXPLAIN_FORMAT] = explain_format
         return await conn.query(
             collection_name,
             expr=filter,
@@ -929,6 +1023,9 @@ class AsyncMilvusClient(BaseMilvusClient):
         output_fields: Optional[List[str]] = None,
         partition_names: Optional[List[str]] = None,
         timeout: Optional[float] = None,
+        *,
+        index_hints: Optional[Sequence[str]] = None,
+        index_hint_strict: Optional[bool] = None,
         **kwargs,
     ) -> AsyncQueryIterator:
         """Return an async iterator over batches of rows matching the filter.
@@ -941,6 +1038,14 @@ class AsyncMilvusClient(BaseMilvusClient):
         event-loop thread, including opening and reading the file, writing and
         flushing the cursor per batch, and closing and removing the file. Use
         local disk or omit checkpointing on latency-sensitive event loops.
+
+        Keyword Args:
+            index_hints (Sequence[str], optional): Scalar index names to prefer across
+                iterator pages. Ignored by servers without query-hint support.
+            index_hint_strict (bool, optional): Whether missing or unusable hinted scalar
+                indexes fail the iterator instead of falling back. Setting ``True`` without
+                hints is rejected by servers with query-hint support; older servers
+                silently ignore this parameter.
         """
         if filter is not None and not isinstance(filter, str):
             raise DataTypeNotMatchException(message=ExceptionsMessage.ExprType % type(filter))
@@ -951,6 +1056,11 @@ class AsyncMilvusClient(BaseMilvusClient):
         schema_dict, _ = await conn._get_schema(
             collection_name, timeout=timeout, context=context, **kwargs
         )
+        rpc_options = self._with_cluster_id(kwargs)
+        if index_hints is not None:
+            rpc_options[INDEX_HINTS] = index_hints
+        if index_hint_strict is not None:
+            rpc_options[INDEX_HINT_STRICT] = index_hint_strict
         return await AsyncQueryIterator.create(
             handler=conn,
             context=context,
@@ -962,7 +1072,7 @@ class AsyncMilvusClient(BaseMilvusClient):
             partition_names=partition_names,
             schema=schema_dict,
             timeout=timeout,
-            rpc_options=self._with_cluster_id(kwargs),
+            rpc_options=rpc_options,
         )
 
     async def get(
@@ -972,8 +1082,28 @@ class AsyncMilvusClient(BaseMilvusClient):
         output_fields: Optional[List[str]] = None,
         timeout: Optional[float] = None,
         partition_names: Optional[List[str]] = None,
+        *,
+        index_hints: Optional[Sequence[str]] = None,
+        index_hint_strict: Optional[bool] = None,
+        explain: Optional[Union[bool, str, ExplainLevel]] = None,
+        explain_format: Optional[Union[str, ExplainFormat]] = None,
         **kwargs,
     ) -> List[dict]:
+        """Grab inserted rows by primary key asynchronously.
+
+        Keyword Args:
+            index_hints (Sequence[str], optional): Scalar index names to prefer during query
+                execution. Ignored by servers without query-hint support.
+            index_hint_strict (bool, optional): Whether missing or unusable hinted scalar indexes
+                fail the query instead of falling back. Setting ``True`` without hints is rejected
+                by servers with query-hint support; older servers silently ignore this parameter.
+            explain (bool | str | ExplainLevel, optional): Request execution explain output
+                attached to ``result.explain``. ``"detail"`` / ``ExplainLevel.DETAIL`` requires
+                server support for detailed explain; servers without explain support return
+                ``result.explain is None``.
+            explain_format (str | ExplainFormat, optional): Output encoding for
+                ``result.explain.text`` (``"text"`` or ``"json"``).
+        """
         if not isinstance(ids, list):
             ids = [ids]
 
@@ -996,6 +1126,14 @@ class AsyncMilvusClient(BaseMilvusClient):
 
         expr = self._pack_pks_expr(schema_dict, ids)
         kwargs = self._with_cluster_id(kwargs)
+        if index_hints is not None:
+            kwargs[INDEX_HINTS] = index_hints
+        if index_hint_strict is not None:
+            kwargs[INDEX_HINT_STRICT] = index_hint_strict
+        if explain is not None:
+            kwargs[EXPLAIN] = explain
+        if explain_format is not None:
+            kwargs[EXPLAIN_FORMAT] = explain_format
         return await conn.query(
             collection_name,
             expr=expr,
@@ -3438,6 +3576,11 @@ class AsyncMilvusClientSession:
         highlighter: Optional[Highlighter] = None,
         ids: Optional[Union[List[int], List[str], str, int]] = None,
         search_aggregation: Optional[SearchAggregation] = None,
+        *,
+        index_hints: Optional[Sequence[str]] = None,
+        index_hint_strict: Optional[bool] = None,
+        explain: Optional[Union[bool, str, ExplainLevel]] = None,
+        explain_format: Optional[Union[str, ExplainFormat]] = None,
         **kwargs,
     ) -> List[List[dict]]: ...
 
