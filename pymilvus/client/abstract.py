@@ -1,7 +1,7 @@
 import abc
 import json
 import logging
-from typing import Any, Dict, List, Optional, Union
+from typing import Any, Dict, List, Optional, Sequence, Union
 
 from pymilvus.exceptions import DataTypeNotMatchException, ExceptionsMessage, ParamError
 from pymilvus.function_chain import FunctionChain
@@ -549,12 +549,27 @@ class AnnSearchRequest:
         expr_params: Optional[dict] = None,
         filter: Optional[str] = None,
         function_chains: Optional[Union[FunctionChain, List[FunctionChain]]] = None,
+        index_hints: Optional[Sequence[str]] = None,
+        index_hint_strict: Optional[bool] = None,
     ):
         self._data = data
         self._anns_field = anns_field
         self._param = param
         self._limit = limit
         self._function_chains = function_chains
+        if index_hints is not None:
+            if not isinstance(index_hints, (list, tuple)) or not all(
+                isinstance(name, str) for name in index_hints
+            ):
+                raise ParamError(message="index_hints must be a list of strings")
+            self._index_hints: Optional[List[str]] = list(index_hints)
+        else:
+            self._index_hints = None
+        if index_hint_strict is not None and not isinstance(index_hint_strict, bool):
+            raise ParamError(
+                message=f"index_hint_strict must be a bool, got {type(index_hint_strict).__name__}"
+            )
+        self._index_hint_strict = index_hint_strict
 
         if expr is not None and filter is not None:
             raise ParamError(message="Provide either 'expr' or 'filter', not both.")
@@ -596,6 +611,24 @@ class AnnSearchRequest:
     def function_chains(self) -> Optional[Union[FunctionChain, List[FunctionChain]]]:
         """Function chains belonging to this individual ANN request."""
         return self._function_chains
+
+    @property
+    def index_hints(self) -> Optional[List[str]]:
+        """Scalar index names hinted for this individual ANN request.
+
+        Passing ``[]`` explicitly opts out of outer hybrid search index hints.
+        Ignored by servers without query-hint support.
+        """
+        return None if self._index_hints is None else list(self._index_hints)
+
+    @property
+    def index_hint_strict(self) -> Optional[bool]:
+        """Whether scalar index hints are strictly enforced for this request.
+
+        Setting ``True`` without hints is rejected by servers with query-hint
+        support; older servers silently ignore this parameter.
+        """
+        return self._index_hint_strict
 
     def __str__(self):
         return {
