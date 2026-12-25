@@ -95,6 +95,7 @@ from .utils import (
     is_successful,
     len_of,
     replicate_checkpoint_to_dict,
+    warn_ignored_tls_files,
 )
 
 T = TypeVar("T")
@@ -158,6 +159,8 @@ class AsyncGrpcHandler:
         self._ca_pem_path = kwargs.get("ca_pem_path", "")
         self._server_pem_path = kwargs.get("server_pem_path", "")
         self._server_name = kwargs.get("server_name", "")
+        if self._async_channel is None:
+            warn_ignored_tls_files(kwargs)
 
         self._async_authorization_interceptor = None
 
