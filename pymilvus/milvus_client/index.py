@@ -1,11 +1,30 @@
-from typing import Dict, Tuple
+from typing import Dict, Optional, Tuple, Union
 
+from pymilvus.client.constants import INDEX_VISIBLE
 from pymilvus.exceptions import ParamError
 
 
 class IndexParam:
-    def __init__(self, field_name: str, index_type: str, index_name: str, **kwargs):
-        """
+    def __init__(
+        self,
+        field_name: str,
+        index_type: str,
+        index_name: str,
+        *,
+        visible: Optional[Union[bool, str]] = None,
+        **kwargs,
+    ):
+        """Define parameters for a single index.
+
+        Args:
+            field_name (str): Target field name.
+            index_type (str): Index type name (e.g. ``"HNSW"``, ``"INVERTED"``, ``"STL_SORT"``).
+            index_name (str): Optional explicit index name.
+            visible (bool | str, optional): Initial visibility of the index. When
+                ``False``, the index is built and maintained but excluded from query
+                execution until made visible via ``alter_index_properties``.
+            **kwargs: Additional index parameters.
+
         Examples:
 
             >>> IndexParam(
@@ -33,6 +52,12 @@ class IndexParam:
         self._configs = {}
         self._configs.update(params)
         self._configs.update(kwargs)
+        if visible is not None:
+            if not isinstance(visible, (bool, str)):
+                raise ParamError(
+                    message=f"visible must be a bool or str, got {type(visible).__name__}"
+                )
+            self._configs[INDEX_VISIBLE] = visible
 
     @property
     def field_name(self):
@@ -93,8 +118,27 @@ class IndexParams(list):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
 
-    def add_index(self, field_name: str, index_type: str = "", index_name: str = "", **kwargs):
-        index_param = IndexParam(field_name, index_type, index_name, **kwargs)
+    def add_index(
+        self,
+        field_name: str,
+        index_type: str = "",
+        index_name: str = "",
+        *,
+        visible: Optional[Union[bool, str]] = None,
+        **kwargs,
+    ):
+        """Append an index definition to this ``IndexParams`` list.
+
+        Args:
+            field_name (str): Target field name.
+            index_type (str): Index type name.
+            index_name (str): Optional explicit index name.
+            visible (bool | str, optional): Initial visibility of the index
+                (``False`` creates a hidden index excluded from query execution
+                until enabled via ``alter_index_properties``).
+            **kwargs: Additional index parameters.
+        """
+        index_param = IndexParam(field_name, index_type, index_name, visible=visible, **kwargs)
         super().append(index_param)
 
 

@@ -2,7 +2,7 @@ import logging
 import time
 from dataclasses import asdict, dataclass, field
 from enum import IntEnum
-from typing import Any, ClassVar, Dict, List, Optional, TypeVar, Union
+from typing import Any, ClassVar, Dict, List, Mapping, Optional, TypeVar, Union
 
 import numpy as np
 
@@ -74,9 +74,16 @@ class Status:
     INDEX_NOT_EXIST = 25
     EMPTY_COLLECTION = 26
 
-    def __init__(self, code: int = SUCCESS, message: str = "Success") -> None:
+    def __init__(
+        self,
+        code: int = SUCCESS,
+        message: str = "Success",
+        extra_info: Optional[Mapping[str, str]] = None,
+    ) -> None:
         self.code = code
         self.message = message
+        if extra_info and isinstance(extra_info, Mapping):
+            self.extra_info = dict(extra_info)
 
     def __repr__(self) -> str:
         attr_list = [f"{key}={value}" for key, value in self.__dict__.items()]

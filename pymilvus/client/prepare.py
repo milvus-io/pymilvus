@@ -35,6 +35,7 @@ from .constants import (
     GROUP_BY_FIELD,
     GROUP_SIZE,
     HINTS,
+    INDEX_VISIBLE,
     IS_EMBEDDING_LIST,
     ITER_SEARCH_BATCH_SIZE_KEY,
     ITER_SEARCH_CURSOR_KEY,
@@ -87,6 +88,12 @@ _STRUCT_FIELD_RE = re.compile(r"^(.+)\[(.+)\]$")
 
 
 class Prepare:
+    @staticmethod
+    def _encode_index_property_value(key: str, value: Any) -> str:
+        if key == INDEX_VISIBLE and isinstance(value, bool):
+            return "true" if value else "false"
+        return utils.dumps(value)
+
     @staticmethod
     def _rls_context(kwargs: Mapping) -> Dict:
         context = {}
@@ -2448,7 +2455,10 @@ class Prepare:
                 if tk == "dim" and (not tv or not isinstance(tv, int)):
                     raise ParamError(message="dim must be of int!")
                 if tv is not None:
-                    kv_pair = common_types.KeyValuePair(key=str(tk), value=utils.dumps(tv))
+                    key = str(tk)
+                    kv_pair = common_types.KeyValuePair(
+                        key=key, value=cls._encode_index_property_value(key, tv)
+                    )
                     index_params.extra_params.append(kv_pair)
 
         return index_params
@@ -2459,7 +2469,10 @@ class Prepare:
     ):
         params = []
         for k, v in properties.items():
-            params.append(common_types.KeyValuePair(key=str(k), value=utils.dumps(v)))
+            key = str(k)
+            params.append(
+                common_types.KeyValuePair(key=key, value=cls._encode_index_property_value(key, v))
+            )
         return milvus_types.AlterIndexRequest(
             collection_name=collection_name, index_name=index_name, extra_params=params
         )
@@ -2474,10 +2487,17 @@ class Prepare:
 
     @classmethod
     def describe_index_request(
-        cls, collection_name: str, index_name: str, timestamp: Optional[int] = None
+        cls,
+        collection_name: str,
+        index_name: str,
+        timestamp: Optional[int] = None,
+        field_name: str = "",
     ):
         return milvus_types.DescribeIndexRequest(
-            collection_name=collection_name, index_name=index_name, timestamp=timestamp
+            collection_name=collection_name,
+            field_name=field_name,
+            index_name=index_name,
+            timestamp=timestamp,
         )
 
     @classmethod
