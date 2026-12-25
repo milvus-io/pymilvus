@@ -11,7 +11,9 @@
 # the License.
 
 import logging
+import math
 import sys
+import time
 from pathlib import Path
 from typing import Any, Dict, Optional, Union
 
@@ -36,6 +38,20 @@ TEMP_LOCAL_PATH = "local_path"
 
 
 class RemoteBulkWriter(LocalBulkWriter):
+    """Prepare bulk import files and upload them to remote object storage.
+
+    MinIO/S3 uploads support bounded retries for recognized transient S3
+    errors. The max_retries parameter controls the number of additional
+    attempts and defaults to 2. Setting it to 0 disables writer-level retries.
+
+    The retry_interval parameter specifies the initial backoff delay in
+    seconds and defaults to 1.0. Subsequent delays double up to a maximum
+    of 30 seconds.
+
+    These settings do not replace storage SDK-level retry policies.
+    Azure upload behavior is unchanged.
+    """
+
     class S3ConnectParam:
         def __init__(
             self,
@@ -114,6 +130,9 @@ class RemoteBulkWriter(LocalBulkWriter):
         chunk_size: int = 1024 * MB,
         file_type: BulkFileType = BulkFileType.PARQUET,
         config: Optional[dict] = None,
+        *,
+        max_retries: int = 2,
+        retry_interval: float = 1.0,
         **kwargs,
     ):
         temp_local_path = str(Path(sys.argv[0]).resolve().parent.joinpath("bulk_writer"))
@@ -122,11 +141,25 @@ class RemoteBulkWriter(LocalBulkWriter):
             kwargs.pop(TEMP_LOCAL_PATH)
         super().__init__(schema, temp_local_path, chunk_size, file_type, config, **kwargs)
 
+        if isinstance(max_retries, bool) or not isinstance(max_retries, int):
+            msg = "max_retries must be an integer"
+            raise TypeError(msg)
+
+        if max_retries < 0:
+            msg = "max_retries must be non-negative"
+            raise ValueError(msg)
+
+        if not math.isfinite(retry_interval) or retry_interval < 0:
+            msg = "retry_interval must be finite and non-negative"
+            raise ValueError(msg)
+
         self._remote_path = Path("/").joinpath(remote_path).joinpath(super().uuid)
         self._connect_param = connect_param
         self._client = None
         self._get_client()
         self._remote_files = []
+        self._max_retries = max_retries
+        self._retry_interval = retry_interval
         logger.info(f"Remote buffer writer initialized, target path: {self._remote_path}")
 
     def __enter__(self):
@@ -240,15 +273,47 @@ class RemoteBulkWriter(LocalBulkWriter):
 
         raise MilvusException(message="Blob storage client is not initialized")
 
+    @staticmethod
+    def _is_retryable_s3_error(error: S3Error) -> bool:
+        return error.code in {
+            "SlowDown",
+            "RequestTimeout",
+            "InternalError",
+            "ServiceUnavailable",
+            "Throttling",
+            "ThrottlingException",
+            "RequestLimitExceeded",
+        }
+
     def _upload_object(self, file_path: str, object_name: str):
         logger.info(f"Prepare to upload '{file_path}' to '{object_name}'")
         if isinstance(self._client, Minio):
             logger.info(f"Target bucket: '{self._connect_param._bucket_name}'")
-            self._client.fput_object(
-                bucket_name=self._connect_param._bucket_name,
-                object_name=object_name,
-                file_path=file_path,
-            )
+            delay = min(self._retry_interval, 30.0)
+            for attempt in range(self._max_retries + 1):
+                try:
+                    self._client.fput_object(
+                        bucket_name=self._connect_param._bucket_name,
+                        object_name=object_name,
+                        file_path=file_path,
+                    )
+                    break
+                except S3Error as error:
+                    if not self._is_retryable_s3_error(error):
+                        raise
+                    if attempt == self._max_retries:
+                        raise
+
+                    logger.warning(
+                        "Upload retry %s/%s after S3 error %s; waiting %.1f seconds",
+                        attempt + 1,
+                        self._max_retries,
+                        error.code,
+                        delay,
+                    )
+                    time.sleep(delay)
+                    delay = min(delay * 2, 30.0)
+
         elif isinstance(self._client, BlobServiceClient):
             logger.info(f"Target bucket: '{self._connect_param._container_name}'")
             container_client = self._client.get_container_client(
