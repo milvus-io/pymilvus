@@ -1,3 +1,8 @@
+"""Bounded worker executor for Zilliz Cloud volume uploads.
+
+Zilliz Cloud only.
+"""
+
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from threading import Event
 from typing import Callable, Iterable

@@ -6,8 +6,8 @@ import warnings
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Union
 
 import numpy as np
-import orjson
 
+from pymilvus.decorators import warn_deprecated_namespace
 from pymilvus.exceptions import DataNotMatchException, ExceptionsMessage, ParamError
 from pymilvus.function_chain import FunctionChain, FunctionChainStage
 from pymilvus.grpc_gen import common_pb2 as common_types
@@ -23,7 +23,6 @@ from pymilvus.orm.schema import (
     isVectorDataType,
 )
 from pymilvus.orm.types import infer_dtype_by_scalar_data
-from pymilvus.settings import Config
 
 from . import __version__, blob, check, entity_helper, utils
 from .abstract import BaseRanker
@@ -38,6 +37,7 @@ from .constants import (
     HINTS,
     IS_EMBEDDING_LIST,
     ITER_SEARCH_BATCH_SIZE_KEY,
+    ITER_SEARCH_CURSOR_KEY,
     ITER_SEARCH_ID_KEY,
     ITER_SEARCH_LAST_BOUND_KEY,
     ITER_SEARCH_V2_KEY,
@@ -180,6 +180,9 @@ class Prepare:
             )
             raise ParamError(message=msg)
 
+        if fields.enable_namespace:
+            warn_deprecated_namespace("enable_namespace")
+
         schema = schema_types.CollectionSchema(
             name=collection_name,
             autoID=fields.auto_id,
@@ -210,7 +213,7 @@ class Prepare:
                 kv_pair = common_types.KeyValuePair(
                     key=str(k) if k != "mmap_enabled" else "mmap.enabled",
                     value=(
-                        orjson.dumps(v).decode(Config.EncodeProtocol)
+                        json.dumps(v, ensure_ascii=False, separators=(",", ":"))
                         if not isinstance(v, str)
                         else str(v)
                     ),
@@ -241,6 +244,7 @@ class Prepare:
             fields=[],
             description=struct.description,
             nullable=struct.nullable,
+            external_field=struct.external_field,
         )
 
         if struct.params:
@@ -248,7 +252,7 @@ class Prepare:
                 kv_pair = common_types.KeyValuePair(
                     key=str(k) if k != "mmap_enabled" else "mmap.enabled",
                     value=(
-                        orjson.dumps(v).decode(Config.EncodeProtocol)
+                        json.dumps(v, ensure_ascii=False, separators=(",", ":"))
                         if not isinstance(v, str)
                         else str(v)
                     ),
@@ -449,6 +453,8 @@ class Prepare:
         enable_namespace = kwargs.get("enable_namespace", False)
         if "enable_namespace" in fields:
             enable_namespace = fields["enable_namespace"]
+        if enable_namespace:
+            warn_deprecated_namespace("enable_namespace")
 
         schema = schema_types.CollectionSchema(
             name=collection_name,
@@ -1398,6 +1404,9 @@ class Prepare:
         if not fields_info:
             raise ParamError(message="Missing collection meta to validate entities")
 
+        if namespace is not None:
+            warn_deprecated_namespace("namespace")
+
         # insert_request.hash_keys won't be filled in client.
         p_name = partition_name if isinstance(partition_name, str) else ""
         request = milvus_types.InsertRequest(
@@ -1435,7 +1444,9 @@ class Prepare:
         ops = normalize_field_ops(field_ops)
         # Non-REPLACE ops imply partial_update semantics; auto-promote so
         # callers do not need to set both kwargs explicitly.
-        effective_partial_update = partial_update or bool(ops)
+        effective_partial_update = (
+            partial_update or bool(ops) or kwargs.get("write_condition") is not None
+        )
         request = milvus_types.UpsertRequest(
             collection_name=collection_name,
             partition_name=p_name,
@@ -1455,7 +1466,53 @@ class Prepare:
             effective_partial_update,
         )
         cls._apply_field_ops(request, ops)
+        cls._apply_write_condition(request, kwargs.get("write_condition"), fields_info)
         return request
+
+    @staticmethod
+    def _apply_write_condition(
+        request: milvus_types.UpsertRequest, condition: Optional[Dict[str, Any]], fields_info: Any
+    ):
+        if condition is None:
+            return
+        if not isinstance(condition, dict) or set(condition) - {"field", "op", "on_missing"}:
+            raise ParamError(
+                message="write_condition must contain field, op and optional on_missing"
+            )
+        field = condition.get("field")
+        op = condition.get("op")
+        missing = condition.get("on_missing", "insert")
+        if not isinstance(field, str) or not field:
+            raise ParamError(message="write_condition.field must be a nonempty field name")
+        if not isinstance(op, str) or op.lower() not in ("gt", "gte"):
+            raise ParamError(message="write_condition.op must be gt or gte")
+        if not isinstance(missing, str) or missing.lower() not in ("insert", "skip", "error"):
+            raise ParamError(message="write_condition.on_missing must be insert, skip or error")
+        if field not in {info["name"] for info in fields_info}:
+            raise DataNotMatchException(
+                message=f"write_condition field {field!r} is absent from cached schema"
+            )
+        if field not in {data.field_name for data in request.fields_data}:
+            raise ParamError(message="write_condition version column must be supplied")
+        op_value = {"gt": milvus_types.WriteCondition.GT, "gte": milvus_types.WriteCondition.GTE}[
+            op.lower()
+        ]
+        for operation in request.field_ops:
+            if operation.op != schema_types.FieldPartialUpdateOp.REPLACE and (
+                operation.field_name == field or op_value == milvus_types.WriteCondition.GTE
+            ):
+                raise ParamError(message="write_condition is incompatible with field_ops")
+        request.write_condition.CopyFrom(
+            milvus_types.WriteCondition(
+                field=field,
+                op=op_value,
+                on_missing={
+                    "insert": milvus_types.WriteCondition.INSERT_IF_MISSING,
+                    "skip": milvus_types.WriteCondition.SKIP_IF_MISSING,
+                    "error": milvus_types.WriteCondition.ERROR_IF_MISSING,
+                }[missing.lower()],
+            )
+        )
 
     @staticmethod
     def _pre_insert_batch_check(
@@ -1537,9 +1594,9 @@ class Prepare:
                     if pre_field_size not in (0, latest_field_size):
                         raise ParamError(
                             message=(
-                                f"Field data size misaligned for field [{entity.get('name')}] ",
-                                f"got size=[{latest_field_size}] ",
-                                f"alignment size=[{pre_field_size}]",
+                                f"Field data size misaligned for field [{entity.get('name')}] "
+                                f"got size=[{latest_field_size}] "
+                                f"alignment size=[{pre_field_size}]"
                             )
                         )
                     pre_field_size = latest_field_size
@@ -1902,6 +1959,31 @@ class Prepare:
 
         return [chain.to_proto() for chain in chains]
 
+    @staticmethod
+    def _validate_search_options(
+        param: Mapping,
+        options: Mapping,
+        ranker: Optional[Union[Function, FunctionScore]],
+        function_chains: Optional[Union[FunctionChain, List[FunctionChain]]],
+    ) -> None:
+        """Check protocol conflicts before any schema lookup or search encoding."""
+        if ranker is not None and function_chains:
+            raise ParamError(message="function_chains and ranker cannot be used together")
+        if options.get(SEARCH_AGGREGATION) is not None:
+            if options.get(GROUP_BY_FIELD) is not None:
+                raise ParamError(
+                    message="search_aggregation and group_by_field are mutually exclusive"
+                )
+            if options.get(QUERY_GROUP_BY_FIELDS):
+                raise ParamError(
+                    message="search_aggregation and group_by_fields are mutually exclusive"
+                )
+        for key in ("offset", PAGE_RETAIN_ORDER_FIELD):
+            if key in options and key in param:
+                raise ParamError(message=f"Provide {key} both in kwargs and param, expect just one")
+
+    # When adding a user-facing search option here, also add it to SearchRequest
+    # (pymilvus/client/search_request.py) and forward it in SearchRequest._to_proto().
     @classmethod
     def search_requests_with_expr(
         cls,
@@ -1921,6 +2003,7 @@ class Prepare:
         use_default_consistency: bool = True,
         **kwargs,
     ) -> milvus_types.SearchRequest:
+        cls._validate_search_options(param, kwargs, ranker, function_chains)
         param = dict(param)
         ignore_growing = param.get("ignore_growing", False) or kwargs.get("ignore_growing", False)
         params = param.get("params", {})
@@ -1929,13 +2012,7 @@ class Prepare:
         params = dict(params)
         param["params"] = params  # ensure modifications are visible to get_params()
 
-        if PAGE_RETAIN_ORDER_FIELD in kwargs and PAGE_RETAIN_ORDER_FIELD in param:
-            raise ParamError(
-                message="Provide page_retain_order both in kwargs and param, expect just one"
-            )
-        page_retain_order = kwargs.get(PAGE_RETAIN_ORDER_FIELD) or param.get(
-            PAGE_RETAIN_ORDER_FIELD
-        )
+        page_retain_order = kwargs.get(PAGE_RETAIN_ORDER_FIELD, param.get(PAGE_RETAIN_ORDER_FIELD))
         if page_retain_order is not None:
             if not isinstance(page_retain_order, bool):
                 raise ParamError(
@@ -1950,10 +2027,7 @@ class Prepare:
         }
 
         # parse offset
-        if "offset" in kwargs and "offset" in param:
-            raise ParamError(message="Provide offset both in kwargs and param, expect just one")
-
-        offset = kwargs.get("offset") or param.get("offset")
+        offset = kwargs.get("offset", param.get("offset"))
         if offset is not None:
             if not isinstance(offset, int):
                 raise ParamError(message=f"wrong type for offset, expect int, got {type(offset)}")
@@ -1987,6 +2061,10 @@ class Prepare:
         if search_iter_id is not None:
             search_params[ITER_SEARCH_ID_KEY] = search_iter_id
 
+        search_iter_cursor = kwargs.get(ITER_SEARCH_CURSOR_KEY)
+        if search_iter_cursor:
+            search_params[ITER_SEARCH_CURSOR_KEY] = search_iter_cursor
+
         search_aggregation = kwargs.get(SEARCH_AGGREGATION)
         if search_aggregation is not None and not isinstance(search_aggregation, SearchAggregation):
             raise ParamError(
@@ -1997,8 +2075,6 @@ class Prepare:
             )
 
         group_by_field = kwargs.get(GROUP_BY_FIELD)
-        if search_aggregation is not None and group_by_field is not None:
-            raise ParamError(message="search_aggregation and group_by_field are mutually exclusive")
         if group_by_field is not None:
             search_params[GROUP_BY_FIELD] = group_by_field
 
@@ -2011,10 +2087,6 @@ class Prepare:
             if not isinstance(group_by_fields, list):
                 raise ParamError(message="group_by_fields must be a list")
             if len(group_by_fields) > 0:
-                if search_aggregation is not None:
-                    raise ParamError(
-                        message="search_aggregation and group_by_fields are mutually exclusive"
-                    )
                 search_params[QUERY_GROUP_BY_FIELDS] = ",".join(group_by_fields)
 
         group_size = kwargs.get(GROUP_SIZE)
@@ -2088,6 +2160,10 @@ class Prepare:
         ]
 
         expr_params = kwargs.get("expr_params")
+        namespace = kwargs.get("namespace")
+        if namespace is not None:
+            warn_deprecated_namespace("namespace")
+
         request_kwargs = {
             "collection_name": collection_name,
             "partition_names": partition_names,
@@ -2100,7 +2176,7 @@ class Prepare:
             "expr_template_values": cls.prepare_expression_template(
                 {} if expr_params is None else expr_params
             ),
-            "namespace": kwargs.get("namespace"),
+            "namespace": namespace,
         }
 
         is_embedding_list = kwargs.get(IS_EMBEDDING_LIST, False)
@@ -2147,6 +2223,20 @@ class Prepare:
             request.highlighter.CopyFrom(Prepare.highlighter_schema(highlighter))
 
         return request
+
+    @staticmethod
+    def execute_dql_request(
+        requests: Sequence[milvus_types.DQLRequest],
+        max_concurrency: int = 0,
+        timeout_ms: Optional[int] = None,
+    ) -> milvus_types.ExecuteDQLRequest:
+        req_kwargs: Dict[str, Any] = {
+            "requests": list(requests),
+            "max_concurrency": max_concurrency,
+        }
+        if timeout_ms is not None:
+            req_kwargs["timeout_ms"] = timeout_ms
+        return milvus_types.ExecuteDQLRequest(**req_kwargs)
 
     @staticmethod
     def _build_ids_proto(ids: List[Union[int, np.integer, str]]) -> schema_types.IDs:
@@ -2213,6 +2303,10 @@ class Prepare:
         rerank_param["round_decimal"] = round_decimal
         rerank_param["offset"] = kwargs.get("offset", 0)
 
+        namespace = kwargs.get("namespace")
+        if namespace is not None:
+            warn_deprecated_namespace("namespace")
+
         request = milvus_types.HybridSearchRequest(
             collection_name=collection_name,
             partition_names=partition_names,
@@ -2221,7 +2315,7 @@ class Prepare:
             guarantee_timestamp=kwargs.get("guarantee_timestamp", 0),
             use_default_consistency=use_default_consistency,
             consistency_level=kwargs.get("consistency_level", 0),
-            namespace=kwargs.get("namespace"),
+            namespace=namespace,
             **cls._rls_context(kwargs),
         )
 
@@ -2595,6 +2689,10 @@ class Prepare:
                 raise ParamError(message="query function chains require QUERY_SCAN stage")
             if not chain.ops:
                 raise ParamError(message="query function chain must contain at least one op")
+        namespace = kwargs.get("namespace")
+        if namespace is not None:
+            warn_deprecated_namespace("namespace")
+
         req = milvus_types.QueryRequest(
             db_name="",
             collection_name=collection_name,
@@ -2606,7 +2704,7 @@ class Prepare:
             consistency_level=kwargs.get("consistency_level", 0),
             expr_template_values=cls.prepare_expression_template(kwargs.get("expr_params", {})),
             function_chains=[chain.to_proto() for chain in chains],
-            namespace=kwargs.get("namespace"),
+            namespace=namespace,
             **cls._rls_context(kwargs),
         )
         collection_id = kwargs.get(COLLECTION_ID)
@@ -2764,6 +2862,46 @@ class Prepare:
 
         return milvus_types.GetCompactionPlansRequest(
             collection_name=collection_name,
+        )
+
+    @classmethod
+    def list_running_requests_request(
+        cls,
+        db_name: Optional[str] = None,
+        collection_name: Optional[str] = None,
+        user: Optional[str] = None,
+        min_elapsed_ms: int = 0,
+    ):
+        if isinstance(min_elapsed_ms, bool) or not isinstance(min_elapsed_ms, int):
+            raise ParamError(message=f"min_elapsed_ms value {min_elapsed_ms} is illegal")
+        if min_elapsed_ms < 0:
+            raise ParamError(message=f"min_elapsed_ms value {min_elapsed_ms} is illegal")
+        return milvus_types.ListRunningRequestsRequest(
+            db_name=db_name or "",
+            collection_name=collection_name or "",
+            user=user or "",
+            min_elapsed_ms=min_elapsed_ms,
+        )
+
+    @classmethod
+    def cancel_requests_request(
+        cls,
+        request_ids: Sequence[str],
+        reason: str = "",
+        user: Optional[str] = None,
+    ):
+        if request_ids is None or isinstance(request_ids, (str, bytes)):
+            raise ParamError(message="request_ids must be a list of str")
+        request_ids = list(request_ids)
+        if len(request_ids) == 0:
+            raise ParamError(message="request_ids must not be empty")
+        for request_id in request_ids:
+            if not isinstance(request_id, str) or not request_id:
+                raise ParamError(message=f"request_id value {request_id} is illegal")
+        return milvus_types.CancelRequestsRequest(
+            request_ids=request_ids,
+            reason=reason or "",
+            user=user or "",
         )
 
     @classmethod
@@ -3363,7 +3501,9 @@ class Prepare:
 
         if analyzer_params is not None:
             if isinstance(analyzer_params, dict):
-                req.analyzer_params = orjson.dumps(analyzer_params).decode(Config.EncodeProtocol)
+                req.analyzer_params = json.dumps(
+                    analyzer_params, ensure_ascii=False, separators=(",", ":")
+                )
             else:
                 req.analyzer_params = analyzer_params
 
