@@ -1,6 +1,7 @@
 import datetime
 import importlib.util
 import json
+import logging
 import struct
 import time
 from datetime import timedelta
@@ -13,6 +14,8 @@ from pymilvus.grpc_gen import common_pb2
 
 from .constants import LOGICAL_BITS, LOGICAL_BITS_MASK
 from .types import DataType
+
+logger = logging.getLogger(__name__)
 
 MILVUS = "milvus"
 ZILLIZ = "zilliz"
@@ -304,6 +307,27 @@ def get_params(search_params: Dict):
 
 def get_server_type(host: str):
     return ZILLIZ if (isinstance(host, str) and "zilliz" in host.lower()) else MILVUS
+
+
+def warn_ignored_tls_files(options: Dict[str, Any]) -> None:
+    """Warn about the TLS files among the connection options that the connection does not use."""
+    names = ("server_pem_path", "client_pem_path", "client_key_path", "ca_pem_path")
+    ignored = [name for name in names if options.get(name)]
+    if not options.get("secure"):
+        reason = "secure is False, the connection is not encrypted"
+    elif "server_pem_path" in ignored:
+        ignored.remove("server_pem_path")
+        reason = "server_pem_path selects one-way TLS, without a client certificate"
+    elif len(ignored) < 3:
+        reason = (
+            "two-way TLS needs client_pem_path, client_key_path and ca_pem_path together, "
+            "one-way TLS uses server_pem_path"
+        )
+    else:
+        return
+
+    if ignored:
+        logger.warning("TLS options ignored: %s (%s)", ", ".join(ignored), reason)
 
 
 def dumps(v: Union[dict, str]) -> str:
