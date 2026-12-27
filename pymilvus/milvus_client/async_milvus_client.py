@@ -119,7 +119,10 @@ class AsyncMilvusClient(BaseMilvusClient):
         self._closed = False
 
     def session(self, cluster_id: str) -> "AsyncMilvusClientSession":
-        """Create a lightweight client session pinned to a target cluster."""
+        """Create a lightweight client session pinned to a target cluster.
+
+        Zilliz Cloud only.
+        """
         validate_param("cluster_id", cluster_id, str)
         return AsyncMilvusClientSession(self, cluster_id)
 
@@ -3392,7 +3395,10 @@ class AsyncMilvusClient(BaseMilvusClient):
 
 
 class AsyncMilvusClientSession:
-    """Async DQL session bound to a cluster id and backed by a parent client."""
+    """Async DQL session bound to a cluster id and backed by a parent client.
+
+    Zilliz Cloud only.
+    """
 
     def __init__(self, parent: AsyncMilvusClient, cluster_id: str) -> None:
         self._parent = parent
