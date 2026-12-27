@@ -355,6 +355,10 @@ class TestSearchRequest:
             ("data", []),
             ("data", np.empty((0, 2))),
             ("data", np.array(0.5)),
+            ("data", EmbeddingList()),
+            ("data", [EmbeddingList()]),
+            ("data", (EmbeddingList(),)),
+            ("data", [EmbeddingList(np.array([[0.1, 0.2]], dtype=np.float32)), EmbeddingList()]),
             ("data", [EmbeddingList(), "mixed"]),
             ("ids", np.array([1, 2])),
             ("search_params", {"params": "wrong"}),
@@ -1155,6 +1159,78 @@ class TestSharedPrepareAndLocalValidation:
         batch_req = handler._stub.ExecuteDQL.call_args.args[0].requests[0].search
 
         assert batch_req.SerializeToString() == single_req.SerializeToString()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("is_async", [False, True])
+    @pytest.mark.parametrize(
+        "bad_data,match",
+        [
+            ([EmbeddingList()], "empty"),
+            (
+                [EmbeddingList(np.array([[0.1, 0.2]], dtype=np.float32)), EmbeddingList()],
+                "empty",
+            ),
+            (
+                [EmbeddingList(np.array([[0.1, 0.2]], dtype=np.float32)), "mixed"],
+                "only EmbeddingList",
+            ),
+        ],
+    )
+    async def test_flat_search_rejects_invalid_embedding_lists_before_rpc(
+        self, is_async, bad_data, match
+    ):
+        handler = _make_async_handler() if is_async else _make_sync_handler()
+        client, _ = (
+            _make_async_client(handler=handler) if is_async else _make_sync_client(handler=handler)
+        )
+        with pytest.raises(ParamError, match=match):
+            if is_async:
+                await client.search("docs", data=bad_data, anns_field="emb")
+            else:
+                client.search("docs", data=bad_data, anns_field="emb")
+        handler._get_schema.assert_not_called()
+        if is_async:
+            handler._async_stub.Search.assert_not_awaited()
+        else:
+            handler._stub.Search.assert_not_called()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("is_async", [False, True])
+    async def test_cleared_embedding_list_raises_param_error_before_rpc(self, is_async):
+        emb = EmbeddingList(np.array([[0.1, 0.2]], dtype=np.float32))
+        req = SearchRequest("docs", data=[emb], anns_field="emb")
+        emb.clear()
+        handler = _make_async_handler() if is_async else _make_sync_handler()
+        client, _ = (
+            _make_async_client(handler=handler) if is_async else _make_sync_client(handler=handler)
+        )
+        with pytest.raises(ParamError, match="empty"):
+            if is_async:
+                await client.search(req)
+            else:
+                client.search(req)
+        handler._get_schema.assert_not_called()
+        if is_async:
+            handler._async_stub.Search.assert_not_awaited()
+        else:
+            handler._stub.Search.assert_not_called()
+
+        # In an execute_dql batch, two-phase validation must reject a cleared
+        # EmbeddingList before issuing DescribeCollection for other items.
+        batch_handler, batch_rpc = _make_handler(is_async)
+        batch_reqs = [
+            SearchRequest("col_bytes", data=[b"\x01\x02\x03\x04"], anns_field="vec"),
+            req,
+        ]
+        with pytest.raises(ParamError, match="empty"):
+            await _call_execute_dql(batch_handler, is_async, batch_reqs)
+        batch_handler._get_schema.assert_not_called()
+        batch_rpc.assert_not_called()
+
+        options = {}
+        with pytest.raises(ParamError, match="empty"):
+            client_search_req_mod.flatten_embedding_list([emb], options)
+        assert options == {}
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("is_async", [False, True])

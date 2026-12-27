@@ -44,11 +44,20 @@ def needs_search_schema(data: Any, anns_field: Optional[str], schema: Optional[d
     )
 
 
+def _validate_embedding_list_rows(data: List[Any]) -> None:
+    if not all(isinstance(row, EmbeddingList) for row in data):
+        raise ParamError(message="data must contain only EmbeddingList values")
+    if any(row.is_empty for row in data):
+        raise ParamError(message="EmbeddingList data must not be empty")
+
+
 def flatten_embedding_list(data: Any, options: Dict[str, Any]) -> Any:
     """Flatten a list of EmbeddingList inputs and mark options for Prepare."""
     if isinstance(data, list) and data and isinstance(data[0], EmbeddingList):
+        _validate_embedding_list_rows(data)
+        flattened = [emb.to_flat_array() for emb in data]
         options[IS_EMBEDDING_LIST] = True
-        return [emb.to_flat_array() for emb in data]
+        return flattened
     return data
 
 
@@ -178,10 +187,8 @@ class SearchRequest(DQLRequest[SearchResult]):
             if isinstance(data, list):
                 if not data:
                     raise ParamError(message="data must not be empty")
-                if isinstance(data[0], EmbeddingList) and not all(
-                    isinstance(row, EmbeddingList) for row in data
-                ):
-                    raise ParamError(message="data must contain only EmbeddingList values")
+                if isinstance(data[0], EmbeddingList):
+                    _validate_embedding_list_rows(data)
             check_pass_param(search_data=data)
 
     def _inputs(self) -> Tuple[Any, Any]:
@@ -198,7 +205,10 @@ class SearchRequest(DQLRequest[SearchResult]):
         return needs_search_schema(self.data, self.anns_field, self.schema)
 
     def _validate_protocol(self) -> None:
-        check_id_and_data(*self._inputs())
+        ids, data = self._inputs()
+        check_id_and_data(ids, data)
+        if isinstance(data, list) and data and isinstance(data[0], EmbeddingList):
+            _validate_embedding_list_rows(data)
         Prepare._validate_search_options(
             self.search_params or {}, self._search_options(), self.ranker, self.function_chains
         )
