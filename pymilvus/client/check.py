@@ -1,4 +1,5 @@
 import datetime
+import math
 from typing import Any, Callable, Dict, Tuple, Union
 
 import numpy as np
@@ -52,7 +53,7 @@ def is_legal_host(host: Any) -> bool:
 
 def is_legal_port(port: Any) -> bool:
     """Whether port is a legal port number, within the range [0, 65535)."""
-    if not isinstance(port, (str, int)):
+    if isinstance(port, bool) or not isinstance(port, (str, int)):
         return False
     try:
         port_int = int(port)
@@ -88,7 +89,7 @@ def is_legal_dimension(dim: Any) -> bool:
 
 
 def is_legal_index_size(index_size: Any) -> bool:
-    return isinstance(index_size, int)
+    return not isinstance(index_size, bool) and isinstance(index_size, int)
 
 
 def is_legal_table_name(table_name: Any) -> bool:
@@ -109,7 +110,11 @@ def is_legal_index_name(index_name: Any) -> bool:
 
 
 def is_legal_timeout(timeout: Any) -> bool:
-    return timeout is None or isinstance(timeout, (int, float))
+    return timeout is None or (
+        not isinstance(timeout, bool)
+        and isinstance(timeout, (int, float))
+        and not math.isnan(timeout)
+    )
 
 
 def is_legal_nlist(nlist: Any) -> bool:
@@ -153,23 +158,23 @@ def is_legal_ids(ids: Any) -> bool:
 
 
 def is_legal_nprobe(nprobe: Any) -> bool:
-    return isinstance(nprobe, int)
+    return not isinstance(nprobe, bool) and isinstance(nprobe, int)
 
 
 def is_legal_itopk_size(itopk_size: Any) -> bool:
-    return isinstance(itopk_size, int)
+    return not isinstance(itopk_size, bool) and isinstance(itopk_size, int)
 
 
 def is_legal_search_width(search_width: Any) -> bool:
-    return isinstance(search_width, int)
+    return not isinstance(search_width, bool) and isinstance(search_width, int)
 
 
 def is_legal_min_iterations(min_iterations: Any) -> bool:
-    return isinstance(min_iterations, int)
+    return not isinstance(min_iterations, bool) and isinstance(min_iterations, int)
 
 
 def is_legal_max_iterations(max_iterations: Any) -> bool:
-    return isinstance(max_iterations, int)
+    return not isinstance(max_iterations, bool) and isinstance(max_iterations, int)
 
 
 def is_legal_drop_ratio(drop_ratio: Any) -> bool:
@@ -177,7 +182,7 @@ def is_legal_drop_ratio(drop_ratio: Any) -> bool:
 
 
 def is_legal_team_size(team_size: Any) -> bool:
-    return isinstance(team_size, int)
+    return not isinstance(team_size, bool) and isinstance(team_size, int)
 
 
 def is_legal_cmd(cmd: Any) -> bool:
@@ -212,7 +217,7 @@ def is_legal_partition_name(tag: Any) -> bool:
 
 
 def is_legal_limit(limit: Any) -> bool:
-    return isinstance(limit, int) and limit > 0
+    return not isinstance(limit, bool) and isinstance(limit, int) and limit > 0
 
 
 def is_legal_anns_field(field: Any) -> bool:
@@ -255,7 +260,7 @@ def is_legal_partition_name_array(tag_array: Any) -> bool:
 
 
 def is_legal_replica_number(replica_number: int) -> bool:
-    return isinstance(replica_number, int)
+    return not isinstance(replica_number, bool) and isinstance(replica_number, int)
 
 
 def _raise_param_error(param_name: str, param_value: Any) -> None:
@@ -263,11 +268,15 @@ def _raise_param_error(param_name: str, param_value: Any) -> None:
 
 
 def is_legal_round_decimal(round_decimal: Any) -> bool:
-    return isinstance(round_decimal, int) and -2 < round_decimal < 7
+    return (
+        not isinstance(round_decimal, bool)
+        and isinstance(round_decimal, int)
+        and -2 < round_decimal < 7
+    )
 
 
 def is_legal_guarantee_timestamp(ts: Any) -> bool:
-    return (ts is None) or (isinstance(ts, int) and ts >= 0)
+    return (ts is None) or (not isinstance(ts, bool) and isinstance(ts, int) and ts >= 0)
 
 
 def is_legal_user(user: Any) -> bool:

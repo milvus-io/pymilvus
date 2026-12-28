@@ -165,6 +165,9 @@ def test_is_legal_ids(value, expected):
         (10, True),
         (1.5, True),
         ("10", False),
+        (True, False),
+        (False, False),
+        (float("nan"), False),
     ],
 )
 def test_is_legal_timeout(value, expected):
@@ -178,6 +181,7 @@ def test_is_legal_timeout(value, expected):
         (0, False),
         (-1, False),
         (1.5, False),
+        (True, False),
     ],
 )
 def test_is_legal_limit(value, expected):
@@ -192,6 +196,8 @@ def test_is_legal_limit(value, expected):
         (-1, True),
         (7, False),
         (-2, False),
+        (True, False),
+        (False, False),
     ],
 )
 def test_is_legal_round_decimal(value, expected):
@@ -206,6 +212,8 @@ def test_is_legal_round_decimal(value, expected):
         (100, True),
         (-1, False),
         ("100", False),
+        (True, False),
+        (False, False),
     ],
 )
 def test_is_legal_guarantee_timestamp(value, expected):
@@ -370,6 +378,8 @@ class TestMiscValidators:
     def test_is_legal_nprobe(self):
         assert is_legal_nprobe(10) is True
         assert is_legal_nprobe("10") is False
+        assert is_legal_nprobe(True) is False
+        assert is_legal_nprobe(False) is False
 
     def test_is_legal_index_name(self):
         assert is_legal_index_name("idx") is True
