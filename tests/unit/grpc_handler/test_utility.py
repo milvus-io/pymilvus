@@ -601,6 +601,7 @@ class TestGrpcHandlerWaitOps:
 
     def test_wait_for_creating_index_timeout(self, handler):
         mock_idx = MagicMock()
+        mock_idx.index_name = "idx"
         mock_idx.state = 1  # InProgress
         mock_idx.index_state_fail_reason = ""
         mock_resp = MagicMock()
