@@ -1,11 +1,30 @@
 import asyncio
 import hashlib
 import logging
+from contextlib import contextmanager
 
-from pymilvus.exceptions import ConnectionConfigException
+from pymilvus.exceptions import ConnectionConfigException, MilvusException
 from pymilvus.orm.connections import connections
 
 logger = logging.getLogger(__name__)
+
+
+@contextmanager
+def report_incomplete_collection(collection_name: str):
+    """Tell the caller that the collection exists when its index or load step fails.
+
+    The collection is not dropped: create_collection also succeeds for an existing collection
+    with the same schema, so a rollback could delete data that was there before the call.
+    """
+    try:
+        yield
+    except MilvusException as e:
+        e._message = (
+            f"{e.message} (collection '{collection_name}' exists on the server, but creating its "
+            "index or loading it failed; fix the cause, then call create_index() and "
+            "load_collection(), or call drop_collection() if you do not need it)"
+        )
+        raise
 
 
 def create_connection(

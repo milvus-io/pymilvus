@@ -67,6 +67,30 @@ class TestAsyncClientCreateCollection:
         handler.create_collection.assert_called_once()
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("failing_step", ["create_index", "load_collection"])
+    @pytest.mark.parametrize("with_schema", [True, False])
+    async def test_create_collection_reports_existing_collection_on_failure(
+        self, failing_step, with_schema
+    ):
+        client, handler = _make_client()
+        getattr(handler, failing_step).side_effect = MilvusException(
+            code=1100, message="server reason"
+        )
+        kwargs = {"dimension": 4}
+        if with_schema:
+            schema = AsyncMilvusClient.create_schema()
+            schema.add_field("id", DataType.INT64, is_primary=True)
+            schema.add_field("vec", DataType.FLOAT_VECTOR, dim=4)
+            ip = AsyncMilvusClient.prepare_index_params("vec", index_type="FLAT")
+            kwargs = {"schema": schema, "index_params": ip}
+        with pytest.raises(MilvusException) as exc_info:
+            await client.create_collection("col", **kwargs)
+        assert exc_info.value.code == 1100
+        assert "server reason" in str(exc_info.value)
+        assert "collection 'col' exists on the server" in str(exc_info.value)
+        handler.drop_collection.assert_not_called()
+
+    @pytest.mark.asyncio
     async def test_truncate_collection(self):
         client, handler = _make_client()
         await client.truncate_collection("col")
