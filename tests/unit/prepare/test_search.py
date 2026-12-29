@@ -1020,7 +1020,7 @@ class TestQueryRequest:
         "query_params",
         [
             pytest.param({"limit": 100}, id="limit"),
-            pytest.param({"offset": 10}, id="offset"),
+            pytest.param({"offset": 0}, id="offset_zero"),
             pytest.param({"limit": 100, "offset": 10}, id="limit_offset"),
             pytest.param({"timezone": "UTC"}, id="timezone"),
             pytest.param({"time_fields": "timestamp"}, id="time_fields"),
@@ -1161,6 +1161,83 @@ class TestQueryRequest:
         params = {kv.key: kv.value for kv in req.query_params}
         assert params[QUERY_ITER_LAST_PK] == "7"
         assert params[QUERY_ITER_LAST_ELEMENT_OFFSET] == "2"
+
+    @pytest.mark.parametrize("offset", [1, 10])
+    def test_query_offset_without_limit_raises(self, offset):
+        """Positive offset without limit must raise instead of being silently dropped."""
+        with pytest.raises(ParamError, match="limit"):
+            Prepare.query_request(
+                collection_name="test",
+                expr="id > 0",
+                output_fields=["id"],
+                partition_names=[],
+                offset=offset,
+            )
+
+    @pytest.mark.parametrize("limit", [0, -1, False])
+    def test_query_offset_with_invalid_limit_raises(self, limit):
+        """Positive offset with non-positive or boolean limit must raise ParamError."""
+        with pytest.raises(ParamError, match="limit"):
+            Prepare.query_request(
+                collection_name="test",
+                expr="id > 0",
+                output_fields=["id"],
+                partition_names=[],
+                offset=10,
+                limit=limit,
+            )
+
+    @pytest.mark.parametrize("kwargs", [{"offset": -1}, {"offset": -1, "limit": 10}])
+    def test_query_negative_offset_raises(self, kwargs):
+        """Negative offset must raise ParamError whether or not limit is supplied."""
+        with pytest.raises(ParamError, match="non-negative"):
+            Prepare.query_request(
+                collection_name="test",
+                expr="id > 0",
+                output_fields=["id"],
+                partition_names=[],
+                **kwargs,
+            )
+
+    @pytest.mark.parametrize("offset", ["10", 1.5, True, False])
+    def test_query_invalid_offset_type_raises(self, offset):
+        """Non-integer or boolean offset must raise ParamError."""
+        with pytest.raises(ParamError, match="wrong type for offset"):
+            Prepare.query_request(
+                collection_name="test",
+                expr="id > 0",
+                output_fields=["id"],
+                partition_names=[],
+                offset=offset,
+                limit=10,
+            )
+
+    def test_query_offset_zero_without_limit_allowed(self):
+        """offset=0 without limit is a no-op and remains valid."""
+        req = Prepare.query_request(
+            collection_name="test",
+            expr="id > 0",
+            output_fields=["id"],
+            partition_names=[],
+            offset=0,
+        )
+        params = {kv.key: kv.value for kv in req.query_params}
+        assert params["offset"] == "0"
+        assert "limit" not in params
+
+    def test_query_offset_with_limit_preserved(self):
+        """Positive offset paired with positive limit forwards both query_params."""
+        req = Prepare.query_request(
+            collection_name="test",
+            expr="id > 0",
+            output_fields=["id"],
+            partition_names=[],
+            offset=10,
+            limit=5,
+        )
+        params = {kv.key: kv.value for kv in req.query_params}
+        assert params["offset"] == "10"
+        assert params["limit"] == "5"
 
 
 class TestFunctionSchemas:

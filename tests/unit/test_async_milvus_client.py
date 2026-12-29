@@ -1264,6 +1264,21 @@ class TestAsyncMilvusClientDataOps:
         mock_handler.query.assert_called_once()
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("offset", [10, -1])
+    async def test_query_offset_without_limit_rejected_before_rpc(
+        self, client_with_grpc_handler, monkeypatch, offset
+    ):
+        """Positive or negative offset without limit must raise ParamError before RPC."""
+        client, handler = client_with_grpc_handler
+        monkeypatch.setattr(
+            "pymilvus.client.async_grpc_handler.ts_utils.construct_guarantee_ts",
+            lambda *a, **kw: True,
+        )
+        with pytest.raises(ParamError):
+            await client.query("test_collection", filter="id >= 0", offset=offset)
+        handler._async_stub.Query.assert_not_called()
+
+    @pytest.mark.asyncio
     async def test_get(self, client_and_handler):
         """Test get method (query by ids)."""
         client, mock_handler = client_and_handler

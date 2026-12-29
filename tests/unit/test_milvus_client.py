@@ -1024,6 +1024,24 @@ class TestMilvusClientCRUD:
             result = client.query("col", ids="abc")
             assert result == [{"pk": "abc"}]
 
+    @pytest.mark.parametrize("offset", [10, -1])
+    def test_query_offset_without_limit_rejected_before_rpc(self, monkeypatch, offset):
+        from pymilvus.client.grpc_handler import GrpcHandler  # noqa: PLC0415
+
+        handler = GrpcHandler(channel=MagicMock())
+        handler._stub = MagicMock()
+        with patch("pymilvus.client.grpc_handler.GrpcHandler", return_value=MagicMock()):
+            client = MilvusClient()
+        monkeypatch.setattr(client, "_get_connection", lambda: handler)
+        monkeypatch.setattr(
+            "pymilvus.client.grpc_handler.ts_utils.construct_guarantee_ts",
+            lambda *a, **kw: True,
+        )
+
+        with pytest.raises(ParamError):
+            client.query("col", filter="id >= 0", offset=offset)
+        handler._stub.Query.assert_not_called()
+
     def test_delete_ids_as_int(self):
         result = MagicMock()
         result.primary_keys = []
