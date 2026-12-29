@@ -153,6 +153,7 @@ class TestAsyncGrpcHandlerIndex:
         mock_response = MagicMock()
         mock_response.status.code = 0
         mock_index_desc = MagicMock()
+        mock_index_desc.index_name = "test_index"
         mock_index_desc.state = 3  # Finished
         mock_index_desc.index_state_fail_reason = ""
         mock_index_desc.field_name = "vector"
@@ -235,10 +236,12 @@ class TestAsyncGrpcHandlerIndex:
         mock_response = MagicMock()
         mock_response.status.code = 0
         mock_index_desc1 = MagicMock()
+        mock_index_desc1.index_name = "idx1"
         mock_index_desc1.state = 3
         mock_index_desc1.index_state_fail_reason = ""
         mock_index_desc1.field_name = "vector1"
         mock_index_desc2 = MagicMock()
+        mock_index_desc2.index_name = "idx2"
         mock_index_desc2.state = 2
         mock_index_desc2.index_state_fail_reason = ""
         mock_index_desc2.field_name = "vector2"
@@ -250,9 +253,7 @@ class TestAsyncGrpcHandlerIndex:
             "pymilvus.client.async_grpc_handler.check_status"
         ):
             mock_prepare.describe_index_request.return_value = MagicMock()
-            state, _reason = await handler.get_index_state(
-                "test_coll", "test_index", field_name="vector2"
-            )
+            state, _reason = await handler.get_index_state("test_coll", "", field_name="vector2")
             assert state == 2
 
     @pytest.mark.asyncio
@@ -267,10 +268,12 @@ class TestAsyncGrpcHandlerIndex:
         mock_response = MagicMock()
         mock_response.status.code = 0
         mock_index_desc1 = MagicMock()
+        mock_index_desc1.index_name = "idx1"
         mock_index_desc1.state = 3
         mock_index_desc1.index_state_fail_reason = ""
         mock_index_desc1.field_name = "vector1"
         mock_index_desc2 = MagicMock()
+        mock_index_desc2.index_name = "idx2"
         mock_index_desc2.state = 2
         mock_index_desc2.index_state_fail_reason = ""
         mock_index_desc2.field_name = "vector2"
@@ -283,7 +286,7 @@ class TestAsyncGrpcHandlerIndex:
         ):
             mock_prepare.describe_index_request.return_value = MagicMock()
             with pytest.raises(AmbiguousIndexName):
-                await handler.get_index_state("test_coll", "test_index")
+                await handler.get_index_state("test_coll", "")
 
     @pytest.mark.asyncio
     async def test_list_indexes(self) -> None:
