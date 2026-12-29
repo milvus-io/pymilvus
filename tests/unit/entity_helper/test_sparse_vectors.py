@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 from pymilvus.client import entity_helper
 from pymilvus.client.types import DataType
-from pymilvus.exceptions import DataNotMatchException
+from pymilvus.exceptions import DataNotMatchException, ParamError
 from pymilvus.grpc_gen import schema_pb2
 from pymilvus.grpc_gen import schema_pb2 as schema_types
 from scipy.sparse import csr_matrix
@@ -54,6 +54,18 @@ class TestEntityHelperSparse:
     )
     def test_entity_isnot_sparse_matrix(self, not_sparse_matrix: any):
         assert entity_helper.entity_is_sparse_matrix(not_sparse_matrix) is False
+
+    @pytest.mark.parametrize("invalid", [{1.5: 0.25}, [(1.5, 0.25)], csr_matrix([[1.0], [2.0]])])
+    def test_invalid_sparse_row_after_csr_row(self, invalid):
+        rows = [csr_matrix([[1.0, 0.0]]), invalid]
+        assert entity_helper.entity_is_sparse_matrix(rows) is False
+        with pytest.raises(ParamError):
+            entity_helper.sparse_rows_to_proto(rows)
+
+    def test_valid_mixed_sparse_rows(self):
+        rows = [csr_matrix([[1.0, 0.0]]), {1: 0.25}, [(0, 0.5)]]
+        proto = entity_helper.sparse_rows_to_proto(rows)
+        assert entity_helper.sparse_proto_to_rows(proto) == [{0: 1.0}, {1: 0.25}, {0: 0.5}]
 
     def test_get_input_num_rows_list(self):
         """Test getting number of rows from list input"""
