@@ -82,27 +82,28 @@ def io_operation(io_func: Callable[[Any], None], message: str):
         raise MilvusException(message=message) from ose
 
 
-class QueryIterator:
+class _QueryIteratorBase:
+    """Shared query state. Only the sync and async drivers call the handler."""
+
     def __init__(
         self,
-        handler: QueryIteratorHandler,
+        *,
+        collection_id: int,
         context: CallContext | None,
         collection_name: str,
-        batch_size: int | None = 1000,
-        limit: int | None = -1,
-        expr: str | None = None,
-        output_fields: list[str] | None = None,
-        partition_names: list[str] | None = None,
-        schema: Mapping[str, Any] | None = None,
-        timeout: float | None = None,
-        rpc_options: Mapping[str, Any] | None = None,
-    ) -> QueryIterator:
-        self._handler = handler
+        batch_size: int,
+        limit: int,
+        expr: str | None,
+        output_fields: list[str] | None,
+        partition_names: list[str] | None,
+        schema: Mapping[str, Any],
+        timeout: float | None,
+        rpc_options: Mapping[str, Any] | None,
+    ) -> None:
         self._context = context
-        self._rpc_options = dict(rpc_options or {})
-        self._query_options = self._rpc_options.copy()
+        self._query_options = dict(rpc_options or {})
         self._collection_name = collection_name
-        self.__set_up_collection_id()
+        self._collection_id = collection_id
         self._output_fields = output_fields
         self._partition_names = partition_names
         self._schema = schema
@@ -110,7 +111,8 @@ class QueryIterator:
         self._session_ts = 0
         self._query_options[ITERATOR_FIELD] = "True"
         self._query_options[COLLECTION_ID] = self._collection_id
-        self.__check_set_batch_size(batch_size)
+        self._query_options[BATCH_SIZE] = batch_size
+        self._query_options[MILVUS_LIMIT] = batch_size
         self._limit = limit
         self.__check_set_reduce_stop_for_best()
         self._returned_count = 0
@@ -121,70 +123,37 @@ class QueryIterator:
         self._is_element_filter_iterator = self.__is_element_filter_expr(self._expr)
         self._cache_id_in_use = NO_CACHE_ID
         self._cp_file_handler = None
-        self.__set_up_ts_cp()
-        self.__seek_to_offset()
+        self._seek_start = None
 
-    def __set_up_collection_id(self):
-        res = self._handler.describe_collection(
-            self._collection_name,
-            context=self._context,
-            **self._rpc_options,
-        )
-        self._collection_id = res[COLLECTION_ID]
-
-    def __seek_to_offset(self):
-        # read pk cursor from cp file, no need to seek offset
-        if self._next_id is not None:
-            return
+    def _seek_query_kwargs(self) -> dict[str, Any] | None:
         offset = self._query_options.get(OFFSET, 0)
-        if offset > 0:
-            seek_params = self._query_options.copy()
-            seek_params[OFFSET] = 0
-            # RLS offset seeks must use the same action as subsequent iterator pages.
-            if "rls_principal" not in seek_params and "skip_rls" not in seek_params:
-                seek_params[ITERATOR_FIELD] = "False"
-            seek_params[REDUCE_STOP_FOR_BEST] = "False"
-            start_time = time.time()
+        if offset <= 0:
+            return None
+        if self._seek_start is None:
+            self._seek_start = time.time()
+        seek_params = self._page_query_kwargs()
+        seek_params["output_fields"] = []
+        seek_params[OFFSET] = 0
+        seek_params[MILVUS_LIMIT] = min(MAX_BATCH_SIZE, offset)
+        # RLS offset seeks must use the same action as subsequent iterator pages.
+        if "rls_principal" not in seek_params and "skip_rls" not in seek_params:
+            seek_params[ITERATOR_FIELD] = "False"
+        seek_params[REDUCE_STOP_FOR_BEST] = "False"
+        return seek_params
 
-            def seek_offset_by_batch(batch: int, expr: str) -> int:
-                seek_params[MILVUS_LIMIT] = batch
-                query_params = seek_params.copy()
-                query_params.pop(QUERY_ITER_LAST_PK, None)
-                query_params.pop(QUERY_ITER_LAST_ELEMENT_OFFSET, None)
-                if self._has_element_cursor():
-                    query_params[QUERY_ITER_LAST_PK] = self._next_id
-                    query_params[QUERY_ITER_LAST_ELEMENT_OFFSET] = self._next_element_offset
-                res = self._handler.query(
-                    collection_name=self._collection_name,
-                    expr=expr,
-                    output_fields=[],
-                    partition_names=self._partition_names,
-                    timeout=self._timeout,
-                    context=self._context,
-                    **query_params,
-                )
-                self.__update_cursor(res)
-                return len(res)
-
-            while offset > 0:
-                batch_size = min(MAX_BATCH_SIZE, offset)
-                next_expr = self.__setup_next_expr()
-                seeked_count = seek_offset_by_batch(batch_size, next_expr)
-                log.debug(
-                    f"seeked offset, seek_expr:{next_expr} batch_size:{batch_size} seeked_count:{seeked_count}"
-                )
-                if seeked_count == 0:
-                    log.info(
-                        "seek offset has drained all matched results for query iterator, break"
-                    )
-                    break
-                offset -= seeked_count
+    def _consume_seek(self, res: list) -> None:
+        self.__update_cursor(res)
+        remaining = self._query_options[OFFSET] - len(res)
+        if not res:
+            log.info("seek offset has drained all matched results for query iterator, break")
+        if not res or remaining <= 0:
             self._query_options[OFFSET] = 0
-            seek_offset_duration = time.time() - start_time
             log.info(
-                f"Finish seek offset for query iterator, offset:{offset}, current_pk_cursor:{self._next_id}, "
-                f"duration:{seek_offset_duration}"
+                f"Finish seek offset for query iterator, offset:{remaining}, current_pk_cursor:{self._next_id}, "
+                f"duration:{time.time() - self._seek_start}"
             )
+        else:
+            self._query_options[OFFSET] = remaining
 
     def __init_cp_file_handler(self) -> bool:
         mode = "w"
@@ -262,13 +231,12 @@ class QueryIterator:
         else:
             self._query_options[REDUCE_STOP_FOR_BEST] = "False"
 
-    def __check_set_batch_size(self, batch_size: int):
+    @staticmethod
+    def _validate_batch_size(batch_size: int) -> None:
         if batch_size < 0:
             raise ParamError(message="batch size cannot be less than zero")
         if batch_size > MAX_BATCH_SIZE:
             raise ParamError(message=f"batch size cannot be larger than {MAX_BATCH_SIZE}")
-        self._query_options[BATCH_SIZE] = batch_size
-        self._query_options[MILVUS_LIMIT] = batch_size
 
     # rely on pk prop, so this method should be called after __setup__pk_prop
     def __set_up_expr(self, expr: str):
@@ -283,20 +251,30 @@ class QueryIterator:
     def __is_element_filter_expr(expr: str) -> bool:
         return expr is not None and "element_filter" in expr.lower()
 
-    def __setup_ts_by_request(self):
-        init_ts_kwargs = self._query_options.copy()
-        init_ts_kwargs[OFFSET] = 0
-        init_ts_kwargs[MILVUS_LIMIT] = 1
-        # just to set up mvccTs for iterator, no need correct limit
-        res = self._handler.query(
+    def _query_kwargs(
+        self,
+        expr: str,
+        output_fields: list[str] | None,
+        partition_names: list[str] | None,
+    ) -> dict[str, Any]:
+        return dict(
             collection_name=self._collection_name,
-            expr=self._expr,
-            output_fields=[],
-            partition_names=[],
+            expr=expr,
+            output_fields=output_fields,
+            partition_names=partition_names,
             timeout=self._timeout,
             context=self._context,
-            **init_ts_kwargs,
+            **self._query_options,
         )
+
+    def _timestamp_query_kwargs(self) -> dict[str, Any]:
+        # Probe the snapshot without consuming a page or applying the user's offset.
+        params = self._query_kwargs(self._expr, output_fields=[], partition_names=[])
+        params[OFFSET] = 0
+        params[MILVUS_LIMIT] = 1
+        return params
+
+    def _consume_timestamp(self, res: Any) -> None:
         if res is None:
             raise MilvusException(
                 message="failed to connect to milvus for setting up "
@@ -309,53 +287,39 @@ class QueryIterator:
             self._session_ts = fall_back_to_latest_session_ts()
         self._query_options[GUARANTEE_TIMESTAMP] = self._session_ts
 
-    def __set_up_ts_cp(self):
+        if self._need_save_cp:
+            io_operation(self.__save_mvcc_ts, "Failed to save mvcc ts")
+
+    def _restore_checkpoint(self) -> bool:
+        """Open the checkpoint and return whether it supplied the snapshot and cursor."""
         self._buffer_cursor_lines_number = 0
-        self._cp_file_path_str = self._query_options.get(ITERATOR_SESSION_CP_FILE, None)
+        self._cp_file_path_str = self._query_options.get(ITERATOR_SESSION_CP_FILE)
+        self._need_save_cp = self._cp_file_path_str is not None
         self._cp_file_path = None
-        # no input cp_file, set up mvccTs by query request
-        if self._cp_file_path_str is None:
-            self._need_save_cp = False
-            self.__setup_ts_by_request()
-        else:
-            self._need_save_cp = True
-            self._cp_file_path = Path(self._cp_file_path_str)
-            if not self.__init_cp_file_handler():
-                # input cp file is empty, set up mvccTs by query request
-                self.__setup_ts_by_request()
-                io_operation(self.__save_mvcc_ts, "Failed to save mvcc ts")
-            else:
-                try:
-                    # input cp file is not emtpy, init mvccTs by reading cp file
-                    lines = self._cp_file_handler.readlines()
-                    line_count = len(lines)
-                    if line_count < 2:
-                        raise ParamError(
-                            message=f"input cp file:{self._cp_file_path_str} should contain "
-                            f"at least two lines, but only:{line_count} lines"
-                        )
-                    self._session_ts = int(lines[0])
-                    self._query_options[GUARANTEE_TIMESTAMP] = self._session_ts
-                    if line_count > 1:
-                        self._buffer_cursor_lines_number = line_count - 1
-                        self.__restore_cursor_line(lines[self._buffer_cursor_lines_number])
-                except OSError as ose:
-                    raise MilvusException(
-                        message=f"Failed to read cp info from file:{self._cp_file_path_str}"
-                    ) from ose
-                except ValueError as e:
-                    raise ParamError(message=f"cannot parse input cp session_ts:{lines[0]}") from e
-
-    def __maybe_cache(self, result: list):
-        if len(result) < 2 * self._query_options[BATCH_SIZE]:
-            return
-        start = self._query_options[BATCH_SIZE]
-        cache_result = result[start:]
-        cache_id = iterator_cache.cache(cache_result, NO_CACHE_ID)
-        self._cache_id_in_use = cache_id
-
-    def __is_res_sufficient(self, res: list):
-        return res is not None and len(res) >= self._query_options[BATCH_SIZE]
+        if not self._need_save_cp:
+            return False
+        self._cp_file_path = Path(self._cp_file_path_str)
+        if not self.__init_cp_file_handler():
+            return False
+        try:
+            lines = self._cp_file_handler.readlines()
+            line_count = len(lines)
+            if line_count < 2:
+                raise ParamError(
+                    message=f"input cp file:{self._cp_file_path_str} should contain "
+                    f"at least two lines, but only:{line_count} lines"
+                )
+            self._session_ts = int(lines[0])
+            self._query_options[GUARANTEE_TIMESTAMP] = self._session_ts
+            self._buffer_cursor_lines_number = line_count - 1
+            self.__restore_cursor_line(lines[-1])
+        except OSError as ose:
+            raise MilvusException(
+                message=f"Failed to read cp info from file:{self._cp_file_path_str}"
+            ) from ose
+        except ValueError as e:
+            raise ParamError(message=f"cannot parse input cp session_ts:{lines[0]}") from e
+        return True
 
     def get_cursor(self) -> QueryIteratorCursor:
         if self._pk_str:
@@ -370,30 +334,22 @@ class QueryIterator:
             last_element_offset=self._next_element_offset,
         )
 
-    def next(self):
+    def _cached_batch(self) -> list | None:
+        batch_size = self._query_options[BATCH_SIZE]
         cached_res = iterator_cache.fetch_cache(self._cache_id_in_use)
-        ret = None
-        if self.__is_res_sufficient(cached_res):
-            ret = cached_res[0 : self._query_options[BATCH_SIZE]]
-            res_to_cache = cached_res[self._query_options[BATCH_SIZE] :]
-            iterator_cache.cache(res_to_cache, self._cache_id_in_use)
-        else:
+        if cached_res is None or len(cached_res) < batch_size:
             iterator_cache.release_cache(self._cache_id_in_use)
-            current_expr = self.__setup_next_expr()
-            log.debug(f"query_iterator_next_expr:{current_expr}")
-            query_params = self.__setup_query_params()
-            res = self._handler.query(
-                collection_name=self._collection_name,
-                expr=current_expr,
-                output_fields=self._output_fields,
-                partition_names=self._partition_names,
-                timeout=self._timeout,
-                context=self._context,
-                **query_params,
-            )
-            self.__maybe_cache(res)
-            ret = res[0 : min(self._query_options[BATCH_SIZE], len(res))]
+            return None
+        iterator_cache.cache(cached_res[batch_size:], self._cache_id_in_use)
+        return cached_res[:batch_size]
 
+    def _consume_page(self, res: list) -> list:
+        batch_size = self._query_options[BATCH_SIZE]
+        if len(res) >= 2 * batch_size:
+            self._cache_id_in_use = iterator_cache.cache(res[batch_size:], NO_CACHE_ID)
+        return res[:batch_size]
+
+    def _finalize_batch(self, ret: list) -> list:
         ret = self.__check_reached_limit(ret)
         self.__update_cursor(ret)
         io_operation(self.__save_pk_cursor, "failed to save pk cursor")
@@ -440,8 +396,10 @@ class QueryIterator:
         # across paginated calls.
         return filtered_pk_str + " and (" + current_expr + ")"
 
-    def __setup_query_params(self) -> dict[str, Any]:
-        params = self._query_options.copy()
+    def _page_query_kwargs(self) -> dict[str, Any]:
+        current_expr = self.__setup_next_expr()
+        log.debug(f"query_iterator_next_expr:{current_expr}")
+        params = self._query_kwargs(current_expr, self._output_fields, self._partition_names)
         params.pop(QUERY_ITER_LAST_PK, None)
         params.pop(QUERY_ITER_LAST_ELEMENT_OFFSET, None)
         if self._has_element_cursor():
@@ -458,7 +416,7 @@ class QueryIterator:
         self._next_id = res[-1][self._pk_field_name]
         self._next_element_offset = res[-1].get(OFFSET)
 
-    def close(self) -> None:
+    def _close(self) -> None:
         # release cache in use
         iterator_cache.release_cache(self._cache_id_in_use)
         if self._cp_file_handler is not None:
@@ -471,6 +429,54 @@ class QueryIterator:
             io_operation(
                 inner_close, f"failed to clear cp file:{self._cp_file_path_str} for query iterator"
             )
+
+
+class QueryIterator(_QueryIteratorBase):
+    def __init__(
+        self,
+        handler: QueryIteratorHandler,
+        context: CallContext | None,
+        collection_name: str,
+        batch_size: int | None = 1000,
+        limit: int | None = -1,
+        expr: str | None = None,
+        output_fields: list[str] | None = None,
+        partition_names: list[str] | None = None,
+        schema: Mapping[str, Any] | None = None,
+        timeout: float | None = None,
+        rpc_options: Mapping[str, Any] | None = None,
+    ) -> None:
+        self._handler = handler
+        collection = handler.describe_collection(
+            collection_name, context=context, **(rpc_options or {})
+        )
+        self._validate_batch_size(batch_size)
+        super().__init__(
+            collection_id=collection[COLLECTION_ID],
+            context=context,
+            collection_name=collection_name,
+            batch_size=batch_size,
+            limit=limit,
+            expr=expr,
+            output_fields=output_fields,
+            partition_names=partition_names,
+            schema=schema,
+            timeout=timeout,
+            rpc_options=rpc_options,
+        )
+        if not self._restore_checkpoint():
+            self._consume_timestamp(handler.query(**self._timestamp_query_kwargs()))
+            while seek_params := self._seek_query_kwargs():
+                self._consume_seek(handler.query(**seek_params))
+
+    def next(self):
+        batch = self._cached_batch()
+        if batch is None:
+            batch = self._consume_page(self._handler.query(**self._page_query_kwargs()))
+        return self._finalize_batch(batch)
+
+    def close(self) -> None:
+        self._close()
 
 
 class IteratorCache:
