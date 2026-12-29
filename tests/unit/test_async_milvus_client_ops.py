@@ -2,7 +2,7 @@ import inspect
 from unittest.mock import ANY, AsyncMock, MagicMock, patch
 
 import pytest
-from pymilvus import DataType
+from pymilvus import DataType, SearchRequest
 from pymilvus.client.types import LoadState
 from pymilvus.exceptions import DataTypeNotMatchException, MilvusException, ParamError
 from pymilvus.milvus_client.async_milvus_client import AsyncMilvusClient
@@ -533,3 +533,66 @@ class TestAsyncClientOptimize:
             mock_fn.return_value = MagicMock()
             task = await client.optimize("col", wait=False)
             assert isinstance(task, AsyncOptimizeTask)
+
+
+class TestAsyncDQL:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("use_session", [True, False])
+    async def test_typed_search_forwards_call_options(self, use_session):
+        client, handler = _make_client()
+        caller = client.session("pinned") if use_session else client
+        req = SearchRequest("col", data=["text"], db_name="archive")
+        result = await caller.search(
+            request=req,
+            timeout=2.5,
+            cluster_id="call",
+            retry_times=2,
+            client_request_id="cid",
+            skip_rls=True,
+            future_option="new",
+        )
+        assert result is handler.search_with_request.return_value
+        handler.search_with_request.assert_awaited_once_with(
+            req,
+            timeout=2.5,
+            context=ANY,
+            cluster_id="pinned" if use_session else "call",
+            retry_times=2,
+            client_request_id="cid",
+            skip_rls=True,
+            future_option="new",
+        )
+        md = dict(handler.search_with_request.call_args.kwargs["context"].to_grpc_metadata())
+        assert md["client-request-id"] == "cid"
+        handler.search.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_invalid_requests_do_not_trigger_lazy_connection(self):
+        client = AsyncMilvusClient()
+        client._connect = AsyncMock()
+        with pytest.raises(ParamError, match="ids"):
+            await client.search(SearchRequest("col"))
+        with pytest.raises(ParamError, match="ids"):
+            await client.execute_dql([SearchRequest("col", ids=1, data=["text"])])
+        with pytest.raises(ParamError, match="db_name"):
+            await client.execute_dql([SearchRequest("col", ids=1)], db_name="other")
+        client._connect.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_execute_dql_delegates(self):
+        client, handler = _make_client()
+        handler.execute_dql.return_value = []
+        req = SearchRequest("col", ids=1)
+        result = await client.execute_dql(
+            [req], max_concurrency=3, timeout=2.0, client_request_id="cid"
+        )
+        assert result == []
+        handler.execute_dql.assert_awaited_once_with(
+            [req],
+            max_concurrency=3,
+            timeout=2.0,
+            context=ANY,
+            client_request_id="cid",
+        )
+        md = dict(handler.execute_dql.call_args.kwargs["context"].to_grpc_metadata())
+        assert md["client-request-id"] == "cid"

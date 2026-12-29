@@ -47,6 +47,13 @@ class TestGrpcHandlerIndexOps:
         result = handler.describe_index("coll", "idx")
         assert result is not None
 
+    def test_describe_index_parses_json_params(self, handler):
+        kv = MagicMock(key="params", value='{"nlist": 128}')
+        mock_idx = MagicMock(field_name="vec", index_name="idx", params=[kv], state=3)
+        handler._stub.DescribeIndex.return_value = make_response(index_descriptions=[mock_idx])
+        result = handler.describe_index("coll", "idx")
+        assert result["params"] == {"nlist": 128}
+
     def test_list_indexes(self, handler):
         mock_idx = MagicMock(field_name="vec", index_name="idx")
         handler._stub.DescribeIndex.return_value = make_response(index_descriptions=[mock_idx])
