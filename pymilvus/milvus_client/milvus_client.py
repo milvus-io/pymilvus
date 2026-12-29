@@ -1,21 +1,25 @@
 import copy
 import logging
 import time
-from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Union
+from functools import wraps
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, TypeVar, Union, overload
 
 from pymilvus.client import type_info
 from pymilvus.client.abstract import AnnSearchRequest, BaseRanker
 from pymilvus.client.connection_manager import ConnectionConfig, ConnectionManager
 from pymilvus.client.constants import CLUSTER_ID, DEFAULT_CONSISTENCY_LEVEL
-from pymilvus.client.embedding_list import EmbeddingList
+from pymilvus.client.dql import DQLRequest, DQLResult
 from pymilvus.client.iterator import QueryIterator, SearchIterator, SearchIteratorV2
 from pymilvus.client.search_aggregation import SearchAggregation
-from pymilvus.client.search_result import Hit, Hits
+from pymilvus.client.search_request import SearchRequest, extract_search_request
+from pymilvus.client.search_result import Hit, Hits, SearchResult
 from pymilvus.client.types import (
     _DEFAULT_RETAINED_SEGMENT_STATES,
+    CancelRequestsResult,
     CompactionPlans,
     ExceptionsMessage,
     FunctionType,
+    ListRunningRequestsResult,
     LoadedSegmentInfo,
     LoadState,
     OmitZeroDict,
@@ -51,6 +55,7 @@ from .check import validate_param
 from .index import IndexParam, IndexParams, extract_bound_index_param
 from .optimize_task import OptimizeResult, OptimizeTask, ProgressStage, parse_target_size
 
+T = TypeVar("T")
 logger = logging.getLogger(__name__)
 
 
@@ -67,6 +72,8 @@ class MilvusClient(BaseMilvusClient):
         db_name: str = "",
         token: str = "",
         timeout: Optional[float] = None,
+        *,
+        grpc_compression: Optional[str] = None,
         **kwargs,
     ) -> None:
         """A client for the common Milvus use case.
@@ -78,6 +85,14 @@ class MilvusClient(BaseMilvusClient):
             uri (str, optional): The connection address to use to connect to the
                 instance. Defaults to "http://localhost:19530". Another example:
                 "https://username:password@in01-12a.aws-us-west-2.vectordb.zillizcloud.com:19538
+                A local file path ending in ".db", such as "./milvus_demo.db",
+                starts an embedded Milvus Lite instance and stores the database
+                persistently in that file. The file is created if it does not
+                exist; its parent directory must already exist. Install the
+                optional dependency with `pip install 'pymilvus[milvus_lite]'`.
+                Milvus Lite is not supported on Windows.
+            grpc_compression (str, optional): Set to "gzip" to compress outgoing gRPC messages.
+                Defaults to None.
             timeout (float, optional): What timeout to use for function calls. Defaults
                 to None.
                 Unit: second
@@ -94,6 +109,7 @@ class MilvusClient(BaseMilvusClient):
             uri,
             token=final_token,
             db_name=db_name,
+            grpc_compression=grpc_compression,
             **kwargs,
         )
         self._manager = ConnectionManager.get_instance()
@@ -110,7 +126,10 @@ class MilvusClient(BaseMilvusClient):
         self.is_self_hosted = bool(self.get_server_type() == "milvus")
 
     def session(self, cluster_id: str) -> "MilvusClientSession":
-        """Create a lightweight client session pinned to a target cluster."""
+        """Create a lightweight client session pinned to a target cluster.
+
+        Zilliz Cloud only.
+        """
         validate_param("cluster_id", cluster_id, str)
         return MilvusClientSession(self, cluster_id)
 
@@ -307,13 +326,24 @@ class MilvusClient(BaseMilvusClient):
                 * *partial_update* (bool, optional): Whether this is a partial update operation.
                     If True, only the specified fields will be updated while others remain unchanged
                     Default is False.
+                * *write_condition* (dict, optional): Integer version comparison with
+                    ``field``, explicit ``op`` (gt/gte), and ``on_missing`` (insert/skip/error).
+                    Implies partial update. Only written rows appear in ids/succ_index.
+                    Missing rows default to insert, which can recreate deleted or expired rows;
+                    use on_missing="skip" or logical deletion to avoid this. GTE requires
+                    REPLACE operations. Batches can partially commit. AutoID inserts are not
+                    deduplicated across separate RPCs.
                 * *field_ops* (Dict[str, Any], optional): Per-field partial-update operators that
                     describe how to merge the provided values against the existing rows. Each
                     value may be a :class:`~pymilvus.FieldOp` factory result (e.g.
                     ``FieldOp.array_append()``), a string alias (``"array_append"``,
                     ``"array_remove"``, ``"replace"``), or a
                     :class:`schema_pb2.FieldPartialUpdateOp` message. Any non-REPLACE op implies
-                    partial_update=True.
+                    partial_update=True. ``FieldOp.path_replace("[1][tags]")`` replaces
+                    one struct child. Pass one struct element containing only ``tags``
+                    in each operand row. ``FieldOp.path_replace("[1]")`` replaces the
+                    whole element, requiring every non-nullable child. Omitted nullable
+                    children become null. Other elements and children stay unchanged.
 
         Raises:
             DataNotMatchException: If the data has missing fields an exception will be thrown.
@@ -333,7 +363,11 @@ class MilvusClient(BaseMilvusClient):
             raise TypeError(msg)
 
         if len(data) == 0:
-            return {"upsert_count": 0, "ids": []}
+            return {
+                "upsert_count": 0,
+                "ids": [],
+                **({"succ_index": []} if kwargs.get("write_condition") is not None else {}),
+            }
 
         conn = self._get_connection()
         # Upsert into the collection.
@@ -353,7 +387,62 @@ class MilvusClient(BaseMilvusClient):
                 # milvus server supports upsert on autoid=ture from v2.4.15
                 # upsert on autoid=ture will return new ids for user
                 "ids": res.primary_keys,
+                **(
+                    {"succ_index": res.succ_index}
+                    if kwargs.get("write_condition") is not None
+                    else {}
+                ),
             }
+        )
+
+    def execute_dql(
+        self,
+        reqs: Sequence[DQLRequest[T]],
+        *,
+        max_concurrency: int = 0,
+        timeout: Optional[float] = None,
+        **kwargs,
+    ) -> List[DQLResult[T]]:
+        """Execute an ordered batch of independent read-only DQL requests in a single RPC.
+
+        Args:
+            reqs (Sequence[DQLRequest[T]]): Non-empty ordered list of DQL requests constructed
+                via ``SearchRequest(...)``. Each item may target a different database (via item
+                ``db_name``) and collection.
+            max_concurrency (int, optional): Maximum concurrent sub-requests executed on the
+                server. ``0`` uses the server default. Defaults to ``0``.
+            timeout (float, optional): Server-side shared execution budget in seconds
+                (converted to non-negative whole milliseconds for ``ExecuteDQLRequest.timeout_ms``).
+                ``None`` omits the budget. This budget is NOT applied as a gRPC transport deadline
+                so completed items and per-item timeout statuses can still be delivered when the
+                budget expires.
+            **kwargs: Optional RPC control parameters (e.g., ``client_request_id``,
+                ``retry_times``, ``retry_on_rate_limit``) and batch context parameters
+                (e.g., ``cluster_id``, RLS parameters). Batch-level ``db_name`` is not accepted.
+
+        Returns:
+            List[DQLResult[T]]: Ordered list with the same length as ``reqs``.
+                Each item exposes ``ok``, ``result``, ``error``, and ``unwrap()``.
+
+        Raises:
+            ParamError: If ``reqs`` is empty/invalid, batch-level ``db_name`` is passed,
+                or batch/item parameters are invalid.
+            MilvusException: If preparation fails or the outer ExecuteDQL call fails.
+
+        Note:
+            Only raw ``bytes`` vectors with ``anns_field`` specified and no explicit
+            ``schema`` trigger ``DescribeCollection`` before ``ExecuteDQL``. For large
+            multi-collection batches, prefer passing ``np.ndarray`` vectors or an
+            explicit ``schema`` per request.
+        """
+        conn = self._get_connection()
+        kwargs = self._with_cluster_id(kwargs)
+        return conn.execute_dql(
+            reqs,
+            max_concurrency=max_concurrency,
+            timeout=timeout,
+            context=self._generate_call_context(**kwargs),
+            **kwargs,
         )
 
     def hybrid_search(
@@ -427,7 +516,8 @@ class MilvusClient(BaseMilvusClient):
             **kwargs,
         )
 
-    def search(
+    # Keep query parameters in sync with SearchRequest (enforced by test_execute_dql.py).
+    def _search_flat(
         self,
         collection_name: str,
         data: Optional[Union[List[list], list]] = None,
@@ -445,10 +535,11 @@ class MilvusClient(BaseMilvusClient):
         search_aggregation: Optional[SearchAggregation] = None,
         **kwargs,
     ) -> List[List[dict]]:
-        """Search for a query vector/vectors.
+        """Search a collection or execute a reusable SearchRequest.
 
-        In order for the search to process, a collection needs to have been either provided
-        at init or data needs to have been inserted.
+        Pass ``search(request, timeout=...)`` to reuse the same request with
+        ``execute_dql``. Set all query options on the request. The timeout here
+        applies to the single search RPC. The flat form accepts the options below.
 
         Args:
             data (Optional[Union[List[list], list]]): The vector/vectors/embedding
@@ -476,11 +567,6 @@ class MilvusClient(BaseMilvusClient):
                 not included in the result data.
         """
         validate_param("collection_name", collection_name, str)
-        # Convert EmbeddingList objects to flat arrays if present
-        if isinstance(data, list) and data and isinstance(data[0], EmbeddingList):
-            data = [emb_list.to_flat_array() for emb_list in data]
-            kwargs["is_embedding_list"] = True
-
         conn = self._get_connection()
         kwargs = self._with_cluster_id(kwargs)
         return conn.search(
@@ -503,6 +589,106 @@ class MilvusClient(BaseMilvusClient):
             **kwargs,
         )
 
+    @overload
+    def search(
+        self, request: SearchRequest, *, timeout: Optional[float] = None, **kwargs
+    ) -> SearchResult: ...
+
+    @overload
+    def search(
+        self,
+        collection_name: str,
+        data: Optional[Union[List[list], list]] = None,
+        filter: str = "",
+        limit: int = 10,
+        output_fields: Optional[List[str]] = None,
+        search_params: Optional[dict] = None,
+        timeout: Optional[float] = None,
+        partition_names: Optional[List[str]] = None,
+        anns_field: Optional[str] = None,
+        ranker: Optional[Union[Function, FunctionScore]] = None,
+        function_chains: Optional[Union[FunctionChain, List[FunctionChain]]] = None,
+        highlighter: Optional[Highlighter] = None,
+        ids: Optional[Union[List[int], List[str], str, int]] = None,
+        search_aggregation: Optional[SearchAggregation] = None,
+        **kwargs,
+    ) -> List[List[dict]]: ...
+
+    @wraps(_search_flat, assigned=("__doc__", "__annotations__"))
+    def search(self, *args, **kwargs):
+        request = extract_search_request(args, kwargs)
+        if request is None:
+            return self._search_flat(*args, **kwargs)
+        conn = self._get_connection()
+        kwargs = self._with_cluster_id(kwargs)
+        return conn.search_with_request(
+            request,
+            timeout=kwargs.pop("timeout", None),
+            context=self._generate_call_context(**kwargs),
+            **kwargs,
+        )
+
+    def grep(
+        self,
+        collection_name: str,
+        text_field: str,
+        args: str,
+        filter: str = "",
+        output_fields: Optional[List[str]] = None,
+        limit: int = 100,
+        offset: int = 0,
+        timeout: Optional[float] = None,
+        partition_names: Optional[List[str]] = None,
+        *,
+        match_field: str = "matches",
+        **kwargs,
+    ) -> List[dict]:
+        """Match a text field using a QueryScan grep chain.
+
+        Args:
+            collection_name: Collection to query.
+            text_field: VarChar/Text field to match.
+            args: Raw rg-style arguments, for example ``-i -e 'timeout'``.
+                Forwarded unchanged; the server validates flags and patterns.
+            filter: Query expression selecting candidate documents.
+            output_fields: Ordinary fields to return. Defaults to query's default projection.
+            limit: Maximum number of matching documents to return, not matching lines.
+            offset: Number of matching documents to skip.
+            timeout: Timeout in seconds, forwarded to query.
+            partition_names: Partitions to query.
+            match_field: Result column for matching-line details. Must not collide
+                with a collection or system field; use another name if necessary.
+            **kwargs: Additional query options, including filter_params and
+                consistency_level. function_chains is not accepted.
+
+        Returns:
+            Query rows with an additional match_field containing a list of objects
+            with content, line_number, line_start_offset, starts and ends.
+            ``line_number`` is one-based. ``line_start_offset`` is the zero-based
+            UTF-8 byte offset of the line within the input field; spans are
+            half-open UTF-8 byte offsets within that line. Add the line start
+            offset to a span endpoint to obtain its field-relative offset. The
+            query result is returned unchanged.
+
+        Notes:
+            Requires a server supporting QueryScan; older servers may ignore the
+            chain. Supported rg flags are server-dependent. The initial server
+            implementation excludes context flags such as -C, count, aggregation,
+            GROUP BY, ORDER BY and query iterators.
+        """
+        chain = self._prepare_grep_chain(text_field, args, match_field, **kwargs)
+        return self.query(
+            collection_name=collection_name,
+            filter=filter,
+            output_fields=output_fields,
+            limit=limit,
+            offset=offset,
+            timeout=timeout,
+            partition_names=partition_names,
+            function_chains=chain,
+            **kwargs,
+        )
+
     def query(
         self,
         collection_name: str,
@@ -511,6 +697,7 @@ class MilvusClient(BaseMilvusClient):
         timeout: Optional[float] = None,
         ids: Optional[Union[List, str, int]] = None,
         partition_names: Optional[List[str]] = None,
+        function_chains: Optional[Union[FunctionChain, List[FunctionChain]]] = None,
         **kwargs,
     ) -> List[dict]:
         """Query for entries in the Collection.
@@ -522,6 +709,10 @@ class MilvusClient(BaseMilvusClient):
             partitions (List[str], optional): Which partitions to perform query. Defaults to None.
             timeout (float, optional): Timeout to use, overides the client level assigned at init.
                 Defaults to None.
+
+            function_chains (FunctionChain or List[FunctionChain], optional): At most one
+                QUERY_SCAN chain. Requires server support; older servers may ignore it.
+                Exported output_columns are returned alongside ordinary output_fields.
 
         Raises:
             ValueError: Missing collection.
@@ -559,6 +750,7 @@ class MilvusClient(BaseMilvusClient):
             output_fields=output_fields,
             partition_names=partition_names,
             timeout=timeout,
+            function_chains=function_chains,
             expr_params=kwargs.pop("filter_params", {}),
             context=self._generate_call_context(**kwargs),
             **kwargs,
@@ -1231,6 +1423,12 @@ class MilvusClient(BaseMilvusClient):
     ):
         """Add a new field to the collection.
 
+        Use ``field_name="clips[lang]"`` to add a sub-field to an existing struct.
+        Its type describes one struct element and requires ``nullable=True``.
+        For an Array sub-field, ``max_capacity`` is the inner array capacity and
+        ``element_nullable`` controls null scalar leaves. The outer capacity and
+        row nullability follow the parent struct.
+
         Args:
             collection_name(``string``): The name of collection.
             name (str): The name of the field.
@@ -1270,7 +1468,11 @@ class MilvusClient(BaseMilvusClient):
         timeout: Optional[float] = None,
         **kwargs,
     ):
-        """Add a new nullable struct field to the collection."""
+        """Add a new nullable struct field to the collection.
+
+        ``external_field`` in kwargs overrides the template's source Struct
+        column mapping. Child fields are matched by name within that column.
+        """
         if not isinstance(struct_schema, StructFieldSchema):
             raise ParamError(message="struct_schema must be StructFieldSchema")
         if not kwargs.get("nullable", True):
@@ -1281,6 +1483,8 @@ class MilvusClient(BaseMilvusClient):
         struct_field_schema = copy.deepcopy(struct_schema)
         struct_field_schema.name = field_name
         struct_field_schema.max_capacity = max_capacity
+        if "external_field" in kwargs:
+            struct_field_schema.external_field = kwargs["external_field"]
         if desc is not None:
             struct_field_schema._description = desc
         struct_field_schema._nullable = True
@@ -2625,6 +2829,101 @@ class MilvusClient(BaseMilvusClient):
         conn = self._get_connection()
         return conn.describe_resource_group(name, timeout, context=self._generate_call_context())
 
+    def list_running_requests(
+        self,
+        db_name: Optional[str] = None,
+        collection_name: Optional[str] = None,
+        user: Optional[str] = None,
+        min_elapsed_ms: int = 0,
+        timeout: Optional[float] = None,
+        **kwargs,
+    ) -> ListRunningRequestsResult:
+        """List the search, hybrid search and query requests the cluster is executing.
+
+        The filters are combined with AND; a filter left as None (or 0) is no
+        constraint, so ``db_name=None`` lists every database, not the client's
+        current one. A caller without the ListRunningRequests privilege sees
+        only their own requests.
+
+        The call succeeds as long as one proxy answered. A proxy that did not
+        answer, or that predates this feature during a rolling upgrade, is
+        reported in ``node_results`` (and logged as a warning), and its
+        requests are missing from ``requests``; ``complete`` is False then.
+
+        Args:
+            db_name (``str``, optional): Only requests on this database.
+            collection_name (``str``, optional): Only requests on this collection.
+            user (``str``, optional): Only requests issued by this user.
+            min_elapsed_ms (``int``, optional): Only requests running at least this long.
+            timeout (``float``, optional): A duration of time in seconds to allow for the RPC.
+                If timeout is set to None, the client keeps waiting until the server
+                responds or an error occurs.
+
+        Returns:
+            ListRunningRequestsResult: ``requests`` has one entry per request, whose
+                ``request_id`` is the handle for ``cancel_requests``; ``node_results``
+                has one entry per proxy.
+
+        Raises:
+            MilvusException: If anything goes wrong.
+        """
+        conn = self._get_connection()
+        return conn.list_running_requests(
+            db_name=db_name,
+            collection_name=collection_name,
+            user=user,
+            min_elapsed_ms=min_elapsed_ms,
+            timeout=timeout,
+            context=self._generate_call_context(**kwargs),
+            **kwargs,
+        )
+
+    def cancel_requests(
+        self,
+        request_ids: Sequence[str],
+        reason: str = "",
+        user: Optional[str] = None,
+        timeout: Optional[float] = None,
+        **kwargs,
+    ) -> CancelRequestsResult:
+        """Cancel running requests by the ids ``list_running_requests`` reported.
+
+        Cancellation is asynchronous: a canceled request stops at its next
+        cancellation check, usually within milliseconds, and its client gets
+        an error carrying ``reason``. Canceling an id twice is harmless.
+        A caller without the CancelRequests privilege can cancel only their
+        own requests.
+
+        Args:
+            request_ids (``List[str]``): Ids to cancel, as ``list_running_requests``
+                returned them. Must not be empty.
+            reason (``str``, optional): Free text recorded in the audit log and
+                returned to the client whose request was canceled.
+            user (``str``, optional): Only cancel requests issued by this user;
+                ids of other users' requests are reported as not found.
+            timeout (``float``, optional): A duration of time in seconds to allow for the RPC.
+                If timeout is set to None, the client keeps waiting until the server
+                responds or an error occurs.
+
+        Returns:
+            CancelRequestsResult: Every requested id is in exactly one of
+                ``canceled``, ``not_found`` and ``undetermined``; the last holds ids a
+                proxy that did not answer may still be running.
+
+        Raises:
+            ParamError: If ``request_ids`` is empty or not a list of str.
+            MilvusException: If anything goes wrong.
+        """
+        conn = self._get_connection()
+        return conn.cancel_requests(
+            request_ids,
+            reason=reason,
+            user=user,
+            timeout=timeout,
+            context=self._generate_call_context(**kwargs),
+            **kwargs,
+        )
+
     def list_resource_groups(self, timeout: Optional[float] = None):
         """list all resource group names
 
@@ -3816,7 +4115,10 @@ class MilvusClient(BaseMilvusClient):
 
 
 class MilvusClientSession:
-    """DQL session bound to a cluster id and backed by a parent MilvusClient."""
+    """DQL session bound to a cluster id and backed by a parent MilvusClient.
+
+    Zilliz Cloud only.
+    """
 
     def __init__(self, parent: MilvusClient, cluster_id: str) -> None:
         self._parent = parent
@@ -3834,9 +4136,50 @@ class MilvusClientSession:
     def close(self) -> None:
         self._closed = True
 
+    @overload
+    def search(
+        self, request: SearchRequest, *, timeout: Optional[float] = None, **kwargs
+    ) -> SearchResult: ...
+
+    @overload
+    def search(
+        self,
+        collection_name: str,
+        data: Optional[Union[List[list], list]] = None,
+        filter: str = "",
+        limit: int = 10,
+        output_fields: Optional[List[str]] = None,
+        search_params: Optional[dict] = None,
+        timeout: Optional[float] = None,
+        partition_names: Optional[List[str]] = None,
+        anns_field: Optional[str] = None,
+        ranker: Optional[Union[Function, FunctionScore]] = None,
+        function_chains: Optional[Union[FunctionChain, List[FunctionChain]]] = None,
+        highlighter: Optional[Highlighter] = None,
+        ids: Optional[Union[List[int], List[str], str, int]] = None,
+        search_aggregation: Optional[SearchAggregation] = None,
+        **kwargs,
+    ) -> List[List[dict]]: ...
+
     def search(self, *args, **kwargs):
         self._ensure_open()
         return self._parent.search(*args, **self._with_cluster_id(kwargs))
+
+    def execute_dql(
+        self,
+        reqs: Sequence[DQLRequest[T]],
+        *,
+        max_concurrency: int = 0,
+        timeout: Optional[float] = None,
+        **kwargs,
+    ) -> List[DQLResult[T]]:
+        self._ensure_open()
+        return self._parent.execute_dql(
+            reqs,
+            max_concurrency=max_concurrency,
+            timeout=timeout,
+            **self._with_cluster_id(kwargs),
+        )
 
     def hybrid_search(self, *args, **kwargs):
         self._ensure_open()

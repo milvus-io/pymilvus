@@ -11,14 +11,15 @@
 # the License.
 
 import copy
+import json
 from typing import Any, Dict, List, Optional, Union
 
-import orjson
 import pandas as pd
 from pandas.api.types import is_list_like, is_scalar
 
 from pymilvus.client.types import FunctionType, HighlightType
 from pymilvus.client.utils import convert_struct_fields_to_user_format
+from pymilvus.decorators import warn_deprecated_namespace
 from pymilvus.exceptions import (
     AutoIDException,
     CannotInferSchemaException,
@@ -35,7 +36,6 @@ from pymilvus.exceptions import (
     SchemaNotReadyException,
 )
 from pymilvus.grpc_gen import schema_pb2 as schema_types
-from pymilvus.settings import Config
 
 from .constants import COMMON_TYPE_PARAMS
 from .types import (
@@ -105,6 +105,8 @@ class CollectionSchema:
         # if "enable_dynamic_field" is not in kwargs, we keep None here
         self._enable_dynamic_field = self._kwargs.get("enable_dynamic_field", None)
         self._enable_namespace = self._kwargs.get("enable_namespace", None)
+        if self._enable_namespace:
+            warn_deprecated_namespace("enable_namespace")
         self._external_source = self._kwargs.get("external_source", "")
         self._external_spec = self._kwargs.get("external_spec", "")
         self._primary_field = None
@@ -350,16 +352,17 @@ class CollectionSchema:
             functions = []
         enable_dynamic_field = raw.get("enable_dynamic_field", False)
         enable_namespace = raw.get("enable_namespace", False)
-        return CollectionSchema(
+        schema = CollectionSchema(
             fields,
             struct_fields=struct_fields,
             description=raw.get("description", ""),
             functions=functions,
             enable_dynamic_field=enable_dynamic_field,
-            enable_namespace=enable_namespace,
             external_source=raw.get("external_source", ""),
             external_spec=raw.get("external_spec", ""),
         )
+        schema._enable_namespace = bool(enable_namespace)
+        return schema
 
     @staticmethod
     def _is_struct_array_field_dict(field_raw: Any):
@@ -474,6 +477,8 @@ class CollectionSchema:
     @enable_namespace.setter
     def enable_namespace(self, value: bool):
         self._enable_namespace = bool(value)
+        if self._enable_namespace:
+            warn_deprecated_namespace("enable_namespace")
 
     @property
     def external_source(self) -> str:
@@ -527,6 +532,8 @@ class CollectionSchema:
             if "max_capacity" not in kwargs:
                 raise ParamError(message="Param max_capacity is required when datatype is STRUCT")
             struct_schema.max_capacity = kwargs["max_capacity"]
+            if "external_field" in kwargs:
+                struct_schema.external_field = kwargs["external_field"]
 
             if "description" in kwargs:
                 struct_schema._description = kwargs["description"]
@@ -576,6 +583,9 @@ class FieldSchema:
         self.is_primary = kwargs.get("is_primary", False)
         self.is_dynamic = kwargs.get("is_dynamic", False)
         self.nullable = kwargs.get("nullable", False)
+        self.element_nullable = kwargs.get("element_nullable", False)
+        if not isinstance(self.nullable, bool) or not isinstance(self.element_nullable, bool):
+            raise ParamError(message="nullable and element_nullable must be boolean")
         self.auto_id = kwargs.get("auto_id", False)
         if "auto_id" in kwargs:
             if not isinstance(self.auto_id, bool):
@@ -608,7 +618,9 @@ class FieldSchema:
 
         for key in ["analyzer_params", "multi_analyzer_params"]:
             if key in self._kwargs and isinstance(self._kwargs[key], dict):
-                self._kwargs[key] = orjson.dumps(self._kwargs[key]).decode(Config.EncodeProtocol)
+                self._kwargs[key] = json.dumps(
+                    self._kwargs[key], ensure_ascii=False, separators=(",", ":")
+                )
 
         self._parse_type_params()
         self.is_function_output = False
@@ -666,6 +678,7 @@ class FieldSchema:
             kwargs["default_value"] = raw.get("default_value")
         kwargs["is_dynamic"] = raw.get("is_dynamic", False)
         kwargs["nullable"] = raw.get("nullable", False)
+        kwargs["element_nullable"] = raw.get("element_nullable", False)
         kwargs["element_type"] = raw.get("element_type")
         if raw.get("external_field"):
             kwargs["external_field"] = raw["external_field"]
@@ -695,6 +708,8 @@ class FieldSchema:
             _dict["is_dynamic"] = self.is_dynamic
         if self.nullable:
             _dict["nullable"] = self.nullable
+        if self.element_nullable:
+            _dict["element_nullable"] = True
         if (
             self.dtype == DataType.ARRAY or self._dtype == DataType._ARRAY_OF_VECTOR
         ) and self.element_type:
@@ -769,12 +784,23 @@ def isVectorDataType(datatype: DataType) -> bool:
 
 
 class StructFieldSchema:
-    def __init__(self, nullable: bool = False, description: str = ""):
+    """Describe one element of an Array of Structs.
+
+    A sub-field's ``nullable`` controls that element's value. For Array
+    sub-fields, ``element_nullable`` controls scalar leaves and ``max_capacity``
+    controls the inner array. Struct row nullability is set on the parent field.
+    For MilvusClient and AsyncMilvusClient, ``external_field`` maps the parent
+    to a source Struct column. Child names are matched within that column by
+    the server. This mapping is not supported by the ORM Collection API.
+    """
+
+    def __init__(self, nullable: bool = False, description: str = "", external_field: str = ""):
         if not isinstance(nullable, bool):
             raise ParamError(message="nullable must be boolean")
         if not isinstance(description, str):
             raise ParamError(message="description must be string")
         self.name = ""
+        self.external_field = external_field
         self._kwargs = {}
         self._fields = []
         self._description = description
@@ -812,13 +838,19 @@ class StructFieldSchema:
                     message=f"Field '{field.name}' in struct '{self.name}' cannot be dynamic field"
                 )
 
-            if field.nullable:
-                raise ParamError(
-                    message=(
-                        f"Field '{field.name}' in struct '{self.name}' cannot be nullable "
-                        "individually, set nullable on the struct instead"
-                    )
-                )
+            if field.element_nullable and field.dtype != DataType.ARRAY:
+                raise ParamError(message="element_nullable requires an Array sub-field")
+            if field.dtype == DataType.ARRAY and field.element_type not in {
+                DataType.BOOL,
+                DataType.INT8,
+                DataType.INT16,
+                DataType.INT32,
+                DataType.INT64,
+                DataType.FLOAT,
+                DataType.DOUBLE,
+                DataType.VARCHAR,
+            }:
+                raise ParamError(message="Array sub-fields require a scalar element_type")
 
             if field.auto_id:
                 raise ParamError(
@@ -839,10 +871,8 @@ class StructFieldSchema:
             )
 
     def add_field(self, field_name: str, datatype: DataType, **kwargs):
-        if datatype in {DataType.ARRAY, DataType._ARRAY_OF_VECTOR, DataType.STRUCT}:
-            raise ParamError(
-                message="Struct field schema does not support Array, ArrayOfVector or Struct"
-            )
+        if datatype in {DataType._ARRAY_OF_VECTOR, DataType.STRUCT}:
+            raise ParamError(message="Struct field schema does not support ArrayOfVector or Struct")
 
         field = FieldSchema(field_name, datatype, **kwargs)
         self._fields.append(field)
@@ -875,6 +905,8 @@ class StructFieldSchema:
             "description": self._description,
             "fields": [field.to_dict() for field in self._fields],
         }
+        if self.external_field:
+            struct_dict["external_field"] = self.external_field
         if self.nullable:
             struct_dict["nullable"] = self.nullable
         # Include max_capacity if it's set
@@ -898,6 +930,7 @@ class StructFieldSchema:
 
         # Set name and description
         instance.name = raw.get("name", "")
+        instance.external_field = raw.get("external_field", "")
         instance._description = raw.get("description", "")
         instance._nullable = raw.get("nullable", False)
 
@@ -920,15 +953,7 @@ class StructFieldSchema:
         if "struct_fields" in raw:
             # User format from convert_struct_fields_to_user_format
             for field_dict in raw["struct_fields"]:
-                field_kwargs = {}
-                if field_dict.get("params"):
-                    field_kwargs.update(field_dict["params"])
-                field = FieldSchema(
-                    name=field_dict["name"],
-                    dtype=field_dict["type"],
-                    description=field_dict.get("description", ""),
-                    **field_kwargs,
-                )
+                field = FieldSchema.construct_from_dict(field_dict)
                 fields.append(field)
         elif "fields" in raw:
             # Direct format with FieldSchema dicts

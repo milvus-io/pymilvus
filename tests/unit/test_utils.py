@@ -7,7 +7,12 @@ from pymilvus.client import utils
 from pymilvus.client.constants import LOGICAL_BITS, LOGICAL_BITS_MASK
 from pymilvus.client.types import DataType
 from pymilvus.client.utils import immutable_message_to_dict, replicate_checkpoint_to_dict
-from pymilvus.exceptions import DescribeCollectionException, MilvusException, ParamError
+from pymilvus.exceptions import (
+    DescribeCollectionException,
+    MilvusException,
+    ParamError,
+    SchemaMismatchRetryableException,
+)
 from pymilvus.grpc_gen import common_pb2
 
 
@@ -261,6 +266,18 @@ class TestCheckInvalidBinaryVector:
 
 
 class TestSparseParseSingleRow:
+    @pytest.mark.parametrize("container", [bytes, bytearray, memoryview])
+    def test_duplicate_indices_and_native_value_encoding(self, container):
+        data = b"".join(
+            struct.pack("If", index, value)
+            for index, value in [(7, 1.0), (2, -0.5), (7, 3.0), (2**32 - 1, float("inf"))]
+        )
+
+        result = utils.sparse_parse_single_row(container(data))
+
+        assert list(result) == [7, 2, 2**32 - 1]
+        assert result == {7: 3.0, 2: -0.5, 2**32 - 1: float("inf")}
+
     def test_basic_parsing(self):
         data = struct.pack("If", 0, 1.0) + struct.pack("If", 1, 2.0)
         result = utils.sparse_parse_single_row(data)
@@ -317,6 +334,31 @@ class TestConvertStructFieldsToUserFormat:
                 ],
             }
         ]
+
+    def test_struct_params_are_kept(self):
+        converted = utils.convert_struct_fields_to_user_format(
+            [
+                {
+                    "field_id": 10,
+                    "name": "metadata",
+                    "params": {"mmap_enabled": True, "warmup": "disable"},
+                    "fields": [
+                        {
+                            "field_id": 11,
+                            "name": "metadata[score]",
+                            "element_type": DataType.FLOAT,
+                            "params": {"max_capacity": "16"},
+                        }
+                    ],
+                }
+            ]
+        )
+
+        assert converted[0]["params"] == {
+            "mmap_enabled": True,
+            "warmup": "disable",
+            "max_capacity": "16",
+        }
 
     def test_strip_struct_sub_field_name_passthrough(self):
         assert utils.strip_struct_sub_field_name("metadata", "score") == "score"
@@ -498,6 +540,25 @@ class TestImmutableMessageToDict:
 
 
 class TestCheckStatusClassification:
+    @pytest.mark.parametrize(("is_input_error", "retriable"), [(True, False), (False, True)])
+    def test_schema_mismatch_preserves_server_status(self, is_input_error, retriable):
+        status = common_pb2.Status(
+            code=109,
+            reason="collection schema mismatch",
+            error_code=common_pb2.SchemaMismatch,
+            extra_info={"is_input_error": "true"} if is_input_error else {},
+            retriable=retriable,
+        )
+        with pytest.raises(SchemaMismatchRetryableException) as exc_info:
+            utils.check_status(status)
+
+        exc = exc_info.value
+        assert exc.code == status.code
+        assert exc.message == status.reason
+        assert exc.compatible_code == status.error_code
+        assert exc.is_input_error is is_input_error
+        assert exc.retriable is retriable
+
     def test_input_error_surfaced(self):
         status = common_pb2.Status(
             code=1100,

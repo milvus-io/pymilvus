@@ -907,42 +907,6 @@ class TestCheckAppendCaching:
 # Iteration 4-10 benchmarks
 # ===========================================================================
 
-# ---------------------------------------------------------------------------
-# 20. json.loads vs orjson.loads
-# ---------------------------------------------------------------------------
-import json
-
-import orjson as _orjson
-
-
-def _json_stdlib_loads(data, n):
-    """Old: stdlib json.loads."""
-    for _ in range(n):
-        result = json.loads(data)
-    return result
-
-
-def _orjson_loads(data, n):
-    """New: orjson.loads (faster C implementation)."""
-    for _ in range(n):
-        result = _orjson.loads(data)
-    return result
-
-
-@pytest.mark.benchmark(group="json_loads")
-class TestJsonLoads:
-    @pytest.fixture
-    def json_data(self):
-        return b'{"nprobe": 10, "ef": 64, "metric_type": "L2"}'
-
-    def test_old_stdlib_json(self, benchmark, json_data):
-        benchmark(_json_stdlib_loads, json_data, 100)
-
-    def test_new_orjson(self, benchmark, json_data):
-        result = benchmark(_orjson_loads, json_data, 100)
-        expected = _json_stdlib_loads(json_data, 100)
-        assert result == expected
-
 
 # ---------------------------------------------------------------------------
 # 21. dict.fromkeys per iteration vs template.copy()
