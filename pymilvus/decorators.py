@@ -316,19 +316,46 @@ def retry_on_rpc_failure(
     back_off_multiplier: int = 3,
 ) -> Callable[[_F], _F]:
     def wrapper(func: Callable):
+        # Handlers declare timeout as a regular parameter, so callers may
+        # pass it positionally. Resolve its position once instead of only
+        # looking in kwargs, which silently dropped positional timeouts
+        # from the retry budget.
+        _timeout_index = None
+        for _index, _param in enumerate(inspect.signature(func).parameters.values()):
+            if _param.kind in (
+                inspect.Parameter.VAR_POSITIONAL,
+                inspect.Parameter.VAR_KEYWORD,
+            ):
+                break
+            if _param.name == "timeout" and _param.kind in (
+                inspect.Parameter.POSITIONAL_ONLY,
+                inspect.Parameter.POSITIONAL_OR_KEYWORD,
+            ):
+                _timeout_index = _index
+                break
+
+        def _get_timeout(args: tuple, kwargs: dict):
+            if "timeout" in kwargs:
+                return kwargs["timeout"]
+            if _timeout_index is not None and _timeout_index < len(args):
+                return args[_timeout_index]
+            return None
+
         if inspect.iscoroutinefunction(func):
 
             @functools.wraps(func)
             @error_handler(func_name=func.__name__)
             @tracing_request()
             async def async_handler(*args, **kwargs):
-                _timeout = kwargs.get("timeout")
+                _timeout = _get_timeout(args, kwargs)
                 _retry_times = kwargs.get("retry_times")
                 _retry_on_rate_limit = kwargs.get("retry_on_rate_limit", True)
 
                 retry_timeout = (
                     _timeout
-                    if _timeout is not None and isinstance(_timeout, (int, float))
+                    if _timeout is not None
+                    and isinstance(_timeout, (int, float))
+                    and not isinstance(_timeout, bool)
                     else None
                 )
                 final_retry_times = (
@@ -411,14 +438,16 @@ def retry_on_rpc_failure(
         @error_handler(func_name=func.__name__)
         @tracing_request()
         def handler(*args, **kwargs):
-            # This has to make sure every timeout parameter is passing
-            # throught kwargs form as `timeout=10`
-            _timeout = kwargs.get("timeout")
+            _timeout = _get_timeout(args, kwargs)
             _retry_times = kwargs.get("retry_times")
             _retry_on_rate_limit = kwargs.get("retry_on_rate_limit", True)
 
             retry_timeout = (
-                _timeout if _timeout is not None and isinstance(_timeout, (int, float)) else None
+                _timeout
+                if _timeout is not None
+                and isinstance(_timeout, (int, float))
+                and not isinstance(_timeout, bool)
+                else None
             )
             final_retry_times = (
                 _retry_times

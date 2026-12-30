@@ -151,6 +151,36 @@ class TestDecorators:
 
         assert count == 1
 
+    def test_retry_decorators_positional_timeout(self):
+        # Handlers declare timeout as a regular parameter and some callers
+        # pass it positionally; the retry budget must honor it either way.
+        count = 0
+
+        @retry_on_rpc_failure(retry_times=20, initial_back_off=0.01, max_back_off=0.01)
+        def test_api(self, code, timeout=None):
+            nonlocal count
+            count += 1
+            self.mock_failure(code)
+
+        with pytest.raises(MilvusException, match="Retry timeout"):
+            test_api(self, grpc.StatusCode.UNAVAILABLE, 0.001)
+
+        assert count < 20
+
+    def test_retry_decorators_async_positional_timeout(self):
+        count = 0
+
+        @retry_on_rpc_failure(retry_times=20, initial_back_off=0.01, max_back_off=0.01)
+        async def test_api(self, code, timeout=None):
+            nonlocal count
+            count += 1
+            self.mock_failure(code)
+
+        with pytest.raises(MilvusException, match="Retry timeout"):
+            asyncio.run(test_api(self, grpc.StatusCode.UNAVAILABLE, 0.001))
+
+        assert count < 20
+
     def test_retry_decorators_unavailable_reports_grpc_status_code(self):
         @retry_on_rpc_failure(retry_times=0)
         def test_api(self):
