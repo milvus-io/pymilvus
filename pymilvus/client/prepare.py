@@ -2803,6 +2803,14 @@ class Prepare:
                 )
             )
 
+        # calc_distance: pass the per-row distance/similarity spec through to the
+        # server as a JSON-string query param.
+        calc_distance = kwargs.get("calc_distance")
+        if calc_distance is not None:
+            req.query_params.append(
+                common_types.KeyValuePair(key="calc_distance", value=utils.dumps(calc_distance))
+            )
+
         return req
 
     @classmethod

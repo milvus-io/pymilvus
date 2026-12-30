@@ -239,6 +239,15 @@ class TestDumps:
     def test_dumps_boolean(self):
         assert utils.dumps(True) == "True"
 
+    def test_dumps_numpy(self):
+        np = pytest.importorskip("numpy")
+        assert utils.dumps({"v": np.array([0.1, 0.2]), "n": np.int64(7)}) == '{"v":[0.1,0.2],"n":7}'
+        assert utils.dumps({"v": np.float32(1.5)}) == '{"v":1.5}'
+
+    def test_dumps_unserializable(self):
+        with pytest.raises(TypeError, match="is not JSON serializable"):
+            utils.dumps({"v": object()})
+
 
 class TestCheckInvalidBinaryVector:
     def test_valid_binary_vectors(self):
