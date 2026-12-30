@@ -10,7 +10,7 @@ from pymilvus.client.types import DataType
 from pymilvus.exceptions import DataNotMatchException
 from pymilvus.grpc_gen import schema_pb2
 from pymilvus.grpc_gen import schema_pb2 as schema_types
-from scipy.sparse import csr_matrix
+from scipy.sparse import coo_matrix, csc_matrix, csr_matrix
 
 
 class TestEntityHelperSparse:
@@ -87,6 +87,14 @@ class TestEntityHelperSparse:
         assert isinstance(proto, schema_pb2.SparseFloatArray)
         assert len(proto.contents) == 2
         assert proto.dim == 3
+
+    @pytest.mark.parametrize("matrix_type", [csc_matrix, coo_matrix])
+    def test_sparse_rows_to_proto_non_csr_rows(self, matrix_type: type):
+        row = matrix_type([[0.0, 0.0, 1.0, 0.0, 2.0, 0.0]])
+        proto = entity_helper.sparse_rows_to_proto([row])
+
+        assert proto.dim == 6
+        assert entity_helper.sparse_proto_to_rows(proto) == [{2: 1.0, 4: 2.0}]
 
     def test_sparse_proto_to_rows(self):
         """Test converting protobuf sparse vectors back to rows"""
@@ -405,11 +413,13 @@ class TestMockedSparseMatrix:
         mock_sparse1.shape = (1, 10)
         mock_sparse1.indices = [1]
         mock_sparse1.data = [0.5]
+        mock_sparse1.tocsr.return_value = mock_sparse1
 
         mock_sparse2 = MagicMock()
         mock_sparse2.shape = (1, 10)
         mock_sparse2.indices = [2]
         mock_sparse2.data = [0.6]
+        mock_sparse2.tocsr.return_value = mock_sparse2
 
         def is_sparse_side_effect(arg):
             return isinstance(arg, MagicMock)
