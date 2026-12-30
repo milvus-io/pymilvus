@@ -1162,6 +1162,58 @@ class TestQueryRequest:
         assert params[QUERY_ITER_LAST_PK] == "7"
         assert params[QUERY_ITER_LAST_ELEMENT_OFFSET] == "2"
 
+    def test_query_calc_distance_kwarg(self):
+        """calc_distance passed as a top-level kwarg is serialized to JSON."""
+        req = Prepare.query_request(
+            collection_name="test",
+            expr="id > 0",
+            output_fields=["id"],
+            partition_names=[],
+            calc_distance={
+                "metric_type": "IP",
+                "field": "sparse",
+                "vector": {"1": 0.1, "2": 0.2},
+                "output_name": "score",
+            },
+        )
+        params = {kv.key: kv.value for kv in req.query_params}
+        assert json.loads(params["calc_distance"]) == {
+            "metric_type": "IP",
+            "field": "sparse",
+            "vector": {"1": 0.1, "2": 0.2},
+            "output_name": "score",
+        }
+
+    def test_query_calc_distance_expression_string(self):
+        """calc_distance vector in expression form (a string) is serialized as JSON."""
+        req = Prepare.query_request(
+            collection_name="test",
+            expr="id > 0",
+            output_fields=["id"],
+            partition_names=[],
+            calc_distance={
+                "metric_type": "COSINE",
+                "field": "embedding",
+                "vector": "id == 2",
+                "output_name": "distance",
+            },
+        )
+        params = {kv.key: kv.value for kv in req.query_params}
+        assert json.loads(params["calc_distance"])["vector"] == "id == 2"
+
+    def test_query_calc_distance_pre_serialized_string(self):
+        """A pre-serialized JSON string value passes through verbatim."""
+        raw = '{"metric_type":"L2","field":"embedding","vector":[0.1],"output_name":"distance"}'
+        req = Prepare.query_request(
+            collection_name="test",
+            expr="id > 0",
+            output_fields=["id"],
+            partition_names=[],
+            calc_distance=raw,
+        )
+        params = {kv.key: kv.value for kv in req.query_params}
+        assert params["calc_distance"] == raw
+
 
 class TestFunctionSchemas:
     """Tests for function score and highlighter schema conversion."""
