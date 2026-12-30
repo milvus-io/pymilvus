@@ -474,28 +474,31 @@ class TestAsyncGrpcHandlerAlias:
             await handler.alter_alias("test_coll", "test_alias")
             mock_stub.AlterAlias.assert_called_once()
 
-    @pytest.mark.asyncio
-    async def test_list_aliases(self) -> None:
-        """Test list_aliases async API"""
-        mock_channel = MagicMock()
-        mock_channel._unary_unary_interceptors = []
-        handler = AsyncGrpcHandler(channel=mock_channel)
+    @pytest.fixture
+    def alias_handler(self, mock_async_stub):
+        handler = AsyncGrpcHandler(channel=MagicMock())
         handler._is_channel_ready = True
-        handler.ensure_channel_ready = AsyncMock()
+        handler._async_stub = mock_async_stub
+        return handler
 
-        mock_stub = AsyncMock()
-        mock_response = MagicMock()
-        mock_response.status.code = 0
-        mock_response.aliases = ["alias1", "alias2"]
-        mock_stub.ListAliases = AsyncMock(return_value=mock_response)
-        handler._async_stub = mock_stub
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("collection_name", ["", "test_coll"])
+    async def test_list_aliases(self, alias_handler, mock_async_stub, collection_name):
+        mock_async_stub.ListAliases.return_value.aliases = ["alias1", "alias2"]
 
-        with patch("pymilvus.client.async_grpc_handler.Prepare") as mock_prepare, patch(
-            "pymilvus.client.async_grpc_handler.check_pass_param"
-        ), patch("pymilvus.client.async_grpc_handler.check_status"):
-            mock_prepare.list_aliases_request.return_value = MagicMock()
-            result = await handler.list_aliases("test_coll")
-            assert result == ["alias1", "alias2"]
+        result = await alias_handler.list_aliases(collection_name)
+
+        assert result == ["alias1", "alias2"]
+        assert mock_async_stub.ListAliases.await_args.args[0].collection_name == collection_name
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("collection_name", "timeout"), [(0, None), ("", "invalid")])
+    async def test_list_aliases_invalid_params(
+        self, alias_handler, mock_async_stub, collection_name, timeout
+    ):
+        with pytest.raises(ParamError):
+            await alias_handler.list_aliases(collection_name, timeout=timeout)
+        mock_async_stub.ListAliases.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_describe_alias(self) -> None:
