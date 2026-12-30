@@ -819,38 +819,41 @@ class AsyncMilvusClient(BaseMilvusClient):
         match_field: str = "matches",
         **kwargs,
     ) -> List[dict]:
-        """Match a text field using a QueryScan grep chain.
+        """Match a text or declared JSON field/path using a QueryScan grep chain.
 
         Args:
             collection_name: Collection to query.
-            text_field: VarChar/Text field to match.
-            args: Raw rg-style arguments, for example ``-i -e 'timeout'``.
-                Forwarded unchanged; the server validates flags and patterns.
+            text_field: Declared VarChar/Text field, declared JSON field (document mode),
+                or concrete JSON string path such as ``payload["message"]`` (path mode).
+                Dynamic fields (``$meta`` / ``$meta[...]``) are rejected by the server.
+            args: Raw rg-style arguments, for example ``-i -e 'timeout'``,
+                ``-C 2 -e 'error'``, or ``-c -e 'error'``. Forwarded unchanged; the
+                server validates flags and patterns.
             filter: Query expression selecting candidate documents.
             output_fields: Ordinary fields to return. Defaults to query's default projection.
             limit: Maximum number of matching documents to return, not matching lines.
             offset: Number of matching documents to skip.
             timeout: Timeout in seconds, forwarded to query.
             partition_names: Partitions to query.
-            match_field: Result column for matching-line details. Must not collide
+            match_field: Result column for match details/summaries. Must not collide
                 with a collection or system field; use another name if necessary.
             **kwargs: Additional query options, including filter_params and
                 consistency_level. function_chains is not accepted.
 
         Returns:
-            Query rows with an additional match_field containing a list of objects
-            with content, line_number, line_start_offset, starts and ends.
-            ``line_number`` is one-based. ``line_start_offset`` is the zero-based
-            UTF-8 byte offset of the line within the input field; spans are
-            half-open UTF-8 byte offsets within that line. Add the line start
-            offset to a span endpoint to obtain its field-relative offset. The
-            query result is returned unchanged.
+            Query rows with an additional ``match_field`` containing structured JSON
+            match results (details items with ``type``, ``text``, ``line_number``,
+            ``absolute_offset``, ``starts``, ``ends``; ``-c`` returns a count summary;
+            ``-l`` returns ``{}``). ``line_number`` is one-based. ``absolute_offset``
+            is the zero-based UTF-8 byte offset of the item's ``text`` (the line, or
+            the match with ``-o``) within the input field; ``starts`` and ``ends`` are
+            half-open UTF-8 byte offsets relative to that ``text`` (add
+            ``absolute_offset`` to obtain field-relative offsets).
 
         Notes:
             Requires a server supporting QueryScan; older servers may ignore the
-            chain. Supported rg flags are server-dependent. The initial server
-            implementation excludes context flags such as -C, count, aggregation,
-            GROUP BY, ORDER BY and query iterators.
+            chain. Supported rg flags are server-dependent. Query chains exclude
+            count, aggregation, GROUP BY, ORDER BY and query iterators.
         """
         chain = self._prepare_grep_chain(text_field, args, match_field, **kwargs)
         return await self.query(
@@ -876,10 +879,14 @@ class AsyncMilvusClient(BaseMilvusClient):
         function_chains: Optional[Union[FunctionChain, List[FunctionChain]]] = None,
         **kwargs,
     ) -> List[dict]:
-        """Query rows, optionally applying one QUERY_SCAN function chain.
+        """Query rows, optionally applying QUERY_SCAN and/or POST_PROCESS function chains.
 
-        Requires server support; older servers may ignore function_chains. Exported
-        output_columns are returned alongside ordinary output_fields.
+        At most one chain per stage is allowed. Requires server support; older servers
+        may ignore function_chains. POST_PROCESS chains run after PK-ordered
+        ``limit``/``offset`` pagination, so a POST_PROCESS ``sort`` only reorders the
+        already-selected page (not a global top-k), and can only read fields already
+        returned by this query (via ``output_fields``) or upstream computed columns.
+        Exported ``output_columns`` are returned alongside ordinary ``output_fields``.
         """
         if filter and not isinstance(filter, str):
             raise DataTypeNotMatchException(message=ExceptionsMessage.ExprType % type(filter))

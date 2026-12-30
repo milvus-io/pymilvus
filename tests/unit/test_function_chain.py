@@ -1,5 +1,7 @@
+import math
+
 import pytest
-from pymilvus import FunctionChain, FunctionChainStage, FunctionType, RRFRanker
+from pymilvus import DataType, FunctionChain, FunctionChainStage, FunctionType, RRFRanker
 from pymilvus.client.prepare import Prepare
 from pymilvus.exceptions import ParamError
 from pymilvus.function_chain import FunctionChainExpr, FunctionChainOp, col, fn
@@ -22,14 +24,28 @@ def _prepare_search(**kwargs):
 class TestColumnRef:
     def test_col(self):
         ref = col("$score")
+        assert ref.data_type is None
         proto = ref.to_proto()
         assert proto.WhichOneof("arg") == "column"
         assert proto.column.name == "$score"
+
+    def test_col_with_data_type(self):
+        ref = col('metadata["price"]', data_type=DataType.DOUBLE)
+        assert ref.data_type == DataType.DOUBLE
+        ref_int = col('$meta["views"]', data_type=int(DataType.INT64))
+        assert ref_int.data_type == DataType.INT64
+        ref_none = col("score", data_type=DataType.NONE)
+        assert ref_none.data_type == DataType.NONE
 
     @pytest.mark.parametrize("bad", ["", None, 1])
     def test_bad_col(self, bad):
         with pytest.raises(ParamError):
             col(bad)
+
+    @pytest.mark.parametrize("bad_type", [True, "DOUBLE", 1.5, 999999, DataType.UNKNOWN])
+    def test_bad_col_data_type(self, bad_type):
+        with pytest.raises(ParamError):
+            col('metadata["price"]', data_type=bad_type)
 
 
 class TestFnHelpers:
@@ -45,14 +61,70 @@ class TestFnHelpers:
         weights = expr.to_proto().params["weights"].array_value.values
         assert [value.double_value for value in weights] == [0.7, 0.3]
 
+    def test_num_combine_extended_modes_literals_and_clamp(self):
+        expr = fn.num_combine(
+            2,
+            col("$score"),
+            0.5,
+            mode="weighted_avg",
+            weights=[0, 1, 2],
+            null_policy="skip",
+            min_value=0.0,
+            max_value=1.5,
+        )
+        proto = expr.to_proto()
+        assert proto.args[0].literal.int64_value == 2
+        assert proto.args[1].column.name == "$score"
+        assert proto.args[2].literal.double_value == 0.5
+        assert proto.params["mode"].string_value == "weighted_avg"
+        assert [v.double_value for v in proto.params["weights"].array_value.values] == [
+            0.0,
+            1.0,
+            2.0,
+        ]
+        assert proto.params["null_policy"].string_value == "skip"
+        assert proto.params["min_value"].double_value == 0.0
+        assert proto.params["max_value"].double_value == 1.5
+
+        single_clamp = fn.num_combine(col("raw"), min_value=0, max_value=1).to_proto()
+        assert [arg.column.name for arg in single_clamp.args] == ["raw"]
+        assert single_clamp.params["min_value"].double_value == 0.0
+        assert single_clamp.params["max_value"].double_value == 1.0
+
+        large_int_clamp = fn.num_combine(col("raw"), max_value=2**63).to_proto()
+        assert large_int_clamp.params["max_value"].double_value == float(2**63)
+
+        first_expr = fn.num_combine(col("blend"), 0.5, mode="first").to_proto()
+        assert first_expr.params["mode"].string_value == "first"
+        assert "null_policy" not in first_expr.params
+
+        neg_weighted = fn.num_combine(
+            col("a"), 1, mode="weighted", weights=[-1, 2], null_policy="as_zero"
+        ).to_proto()
+        assert [v.double_value for v in neg_weighted.params["weights"].array_value.values] == [
+            -1.0,
+            2.0,
+        ]
+        assert neg_weighted.params["null_policy"].string_value == "as_zero"
+
     @pytest.mark.parametrize(
         "call",
         [
             lambda: fn.num_combine(col("a")),
+            lambda: fn.num_combine(1, 2),
+            lambda: fn.num_combine(1, min_value=0),
+            lambda: fn.num_combine(min_value=0),
             lambda: fn.num_combine(col("a"), col("b"), mode="unknown"),
             lambda: fn.num_combine(col("a"), col("b"), mode=[]),
             lambda: fn.num_combine(col("a"), col("b"), mode="weighted"),
+            lambda: fn.num_combine(col("a"), col("b"), mode="weighted_avg"),
             lambda: fn.num_combine(col("a"), col("b"), mode="sum", weights=[1.0, 2.0]),
+            lambda: fn.num_combine(col("a"), col("b"), null_policy="unknown"),
+            lambda: fn.num_combine(col("a"), min_value=2, max_value=1),
+            lambda: fn.num_combine(col("a"), min_value=math.nan),
+            lambda: fn.num_combine(col("a"), max_value=math.inf),
+            lambda: fn.num_combine(col("a"), min_value=10**400),
+            lambda: fn.num_combine(col("a"), min_value=True),
         ],
     )
     def test_bad_num_combine(self, call):
@@ -63,11 +135,94 @@ class TestFnHelpers:
         "call",
         [
             lambda: fn.num_combine(col("a"), "b"),
+            lambda: fn.num_combine(col("a"), True),
+            lambda: fn.num_combine(col("a"), math.nan),
+            lambda: fn.num_combine(col("a"), math.inf),
+            lambda: fn.num_combine(col("a"), 1 << 63),
             lambda: fn.num_combine(col("a"), col("b"), mode="weighted", weights=[1.0]),
             lambda: fn.num_combine(col("a"), col("b"), mode="weighted", weights=[1.0, True]),
+            lambda: fn.num_combine(col("a"), col("b"), mode="weighted", weights=[1.0, math.nan]),
+            lambda: fn.num_combine(col("a"), 1, mode="weighted_avg", weights=[1, -1]),
         ],
     )
     def test_bad_num_combine_inputs(self, call):
+        with pytest.raises(ParamError):
+            call()
+
+    def test_boost_score(self):
+        minimal = fn.boost_score(weight=2.5).to_proto()
+        assert minimal.name == "boost_score"
+        assert len(minimal.args) == 0
+        assert minimal.params["weight"].double_value == 2.5
+        assert "filter" not in minimal.params
+        assert "random_score" not in minimal.params
+
+        large_int_weight = fn.boost_score(weight=10**20).to_proto()
+        assert large_int_weight.params["weight"].double_value == float(10**20)
+
+        full = fn.boost_score(
+            weight=1.5,
+            filter='category == "featured"',
+            random_score={"field": "id", "seed": 42},
+        ).to_proto()
+        assert full.params["weight"].double_value == 1.5
+        assert full.params["filter"].string_value == 'category == "featured"'
+        rs = full.params["random_score"].object_value.fields
+        assert rs["field"].string_value == "id"
+        assert rs["seed"].int64_value == 42
+
+    @pytest.mark.parametrize(
+        "call",
+        [
+            lambda: fn.boost_score(weight="1.0"),
+            lambda: fn.boost_score(weight=True),
+            lambda: fn.boost_score(weight=math.nan),
+            lambda: fn.boost_score(weight=math.inf),
+            lambda: fn.boost_score(weight=1e39),
+            lambda: fn.boost_score(weight=10**400),
+            lambda: fn.boost_score(weight=1.0, filter=123),
+            lambda: fn.boost_score(weight=1.0, random_score="bad"),
+            lambda: fn.boost_score(weight=1.0, random_score={"unknown": 1}),
+            lambda: fn.boost_score(weight=1.0, random_score={"field": 123}),
+            lambda: fn.boost_score(weight=1.0, random_score={"seed": True}),
+            lambda: fn.boost_score(weight=1.0, random_score={"seed": "42"}),
+            lambda: fn.boost_score(weight=1.0, random_score={"seed": 1 << 63}),
+        ],
+    )
+    def test_bad_boost_score(self, call):
+        with pytest.raises(ParamError):
+            call()
+
+    def test_py_udf(self):
+        expr = fn.py_udf(
+            col("$score"),
+            col('metadata["ctr"]', data_type=DataType.DOUBLE),
+            resource_name="my_udf_wheel",
+            udf_params={"alpha": 0.5, "tags": ["a", "b"]},
+        )
+        proto = expr.to_proto()
+        assert proto.name == "py_udf"
+        assert [arg.column.name for arg in proto.args] == ["$score", 'metadata["ctr"]']
+        assert proto.params["resource_name"].string_value == "my_udf_wheel"
+        udf_fields = proto.params["udf_params"].object_value.fields
+        assert udf_fields["alpha"].double_value == 0.5
+        assert [v.string_value for v in udf_fields["tags"].array_value.values] == ["a", "b"]
+
+        minimal = fn.py_udf(col("text"), resource_name="simple_udf").to_proto()
+        assert "udf_params" not in minimal.params
+
+    @pytest.mark.parametrize(
+        "call",
+        [
+            lambda: fn.py_udf(resource_name="my_udf"),
+            lambda: fn.py_udf("text", resource_name="my_udf"),
+            lambda: fn.py_udf(col("text"), resource_name=""),
+            lambda: fn.py_udf(col("text"), resource_name="   "),
+            lambda: fn.py_udf(col("text"), resource_name=123),
+            lambda: fn.py_udf(col("text"), resource_name="my_udf", udf_params=["bad"]),
+        ],
+    )
+    def test_bad_py_udf(self, call):
         with pytest.raises(ParamError):
             call()
 
@@ -217,6 +372,23 @@ class TestFunctionChainOp:
         assert proto.params["enabled"].bool_value is True
         assert not proto.HasField("expr")
 
+    def test_op_auto_populates_and_respects_explicit_input_data_types(self):
+        expr = fn.num_combine(col('j["p"]', DataType.DOUBLE), 1)
+        proto = FunctionChainOp(op="map", expr=expr, outputs=("foo",)).to_proto()
+        assert [v.int64_value for v in proto.params["$input_data_types"].array_value.values] == [
+            int(DataType.DOUBLE)
+        ]
+
+        explicit = FunctionChainOp(
+            op="map",
+            expr=expr,
+            outputs=("foo",),
+            params={"$input_data_types": [int(DataType.INT64)]},
+        ).to_proto()
+        assert [v.int64_value for v in explicit.params["$input_data_types"].array_value.values] == [
+            int(DataType.INT64)
+        ]
+
     @pytest.mark.parametrize(
         "call",
         [
@@ -301,6 +473,45 @@ class TestFunctionChain:
         )
 
         assert proto.ops[0].inputs == ["score", "id"]
+        assert "$input_data_types" not in proto.ops[0].params
+
+    def test_map_multi_output_and_input_data_types(self):
+        chain = (
+            FunctionChain(FunctionChainStage.L2_RERANK, name="typed_chain")
+            .map(
+                ["s1", "s2"],
+                fn.py_udf(
+                    col("$score"),
+                    col('metadata["ctr"]', data_type=DataType.DOUBLE),
+                    resource_name="multi_out_udf",
+                ),
+            )
+            .map(
+                "$score",
+                fn.num_combine(
+                    1.0,
+                    col("s1"),
+                    col('$meta["boost"]', data_type=DataType.INT64),
+                    mode="sum",
+                ),
+            )
+            .sort(col('metadata["rank"]', data_type=DataType.INT64), tie_break_col=col("$id"))
+        )
+        proto = chain.to_proto()
+
+        assert list(proto.ops[0].outputs) == ["s1", "s2"]
+        assert [
+            v.int64_value for v in proto.ops[0].params["$input_data_types"].array_value.values
+        ] == [int(DataType.NONE), int(DataType.DOUBLE)]
+
+        # Literal arg (1.0) is excluded from $input_data_types, aligned with column refs only.
+        assert [
+            v.int64_value for v in proto.ops[1].params["$input_data_types"].array_value.values
+        ] == [int(DataType.NONE), int(DataType.INT64)]
+
+        assert [
+            v.int64_value for v in proto.ops[2].params["$input_data_types"].array_value.values
+        ] == [int(DataType.INT64), int(DataType.NONE)]
 
     @pytest.mark.parametrize(
         "call",
@@ -309,6 +520,15 @@ class TestFunctionChain:
             lambda: FunctionChain(FunctionChainStage.L2_RERANK, name=1),
             lambda: FunctionChain(FunctionChainStage.L2_RERANK).map(
                 "", fn.round_decimal(col("$score"), decimal=3)
+            ),
+            lambda: FunctionChain(FunctionChainStage.L2_RERANK).map(
+                [], fn.round_decimal(col("$score"), decimal=3)
+            ),
+            lambda: FunctionChain(FunctionChainStage.L2_RERANK).map(
+                ["ok", ""], fn.round_decimal(col("$score"), decimal=3)
+            ),
+            lambda: FunctionChain(FunctionChainStage.L2_RERANK).map(
+                ["a", "a"], fn.py_udf(col("text"), resource_name="udf")
             ),
             lambda: FunctionChain(FunctionChainStage.L2_RERANK).map("score", "bad"),
             lambda: FunctionChain(FunctionChainStage.L2_RERANK).sort("score", desc="yes"),
