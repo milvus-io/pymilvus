@@ -1635,3 +1635,158 @@ class TestLogicalTypeRowInsertPaths:
             ]
             assert fields["bfloat16"].vectors.WhichOneof("data") == "float_vector"
             assert fields["bfloat16"].vectors.bfloat16_vector == b""
+
+    @pytest.mark.parametrize(
+        "dtype,first,second",
+        [
+            (
+                DataType.FLOAT16_VECTOR,
+                [1.0, 2.0, 3.0, 4.0],
+                np.array([5.0, 6.0, 7.0, 8.0], dtype=np.float16),
+            ),
+            (
+                DataType.FLOAT16_VECTOR,
+                np.array([1.0, 2.0, 3.0, 4.0], dtype=np.float16),
+                [5.0, 6.0, 7.0, 8.0],
+            ),
+            (
+                DataType.FLOAT16_VECTOR,
+                np.array([1.0, 2.0, 3.0, 4.0], dtype=np.float32),
+                np.array([5.0, 6.0, 7.0, 8.0], dtype=np.float16).tobytes(),
+            ),
+            (
+                DataType.FLOAT16_VECTOR,
+                np.array([1.0, 2.0, 3.0, 4.0], dtype=np.float16).tobytes(),
+                np.array([5.0, 6.0, 7.0, 8.0], dtype=np.float64),
+            ),
+            (
+                DataType.BFLOAT16_VECTOR,
+                [1.0, 2.0, 3.0, 4.0],
+                b"\x00\x3f\x00\x40\x00\x40\x00\x40",
+            ),
+            (
+                DataType.BFLOAT16_VECTOR,
+                b"\x00\x3f\x00\x40\x00\x40\x00\x40",
+                np.array([5.0, 6.0, 7.0, 8.0], dtype=np.float32),
+            ),
+        ],
+        ids=[
+            "float16-list-then-fp16",
+            "float16-fp16-then-list",
+            "float16-fp32-then-bytes",
+            "float16-bytes-then-fp64",
+            "bfloat16-list-then-bytes",
+            "bfloat16-bytes-then-fp32",
+        ],
+    )
+    @pytest.mark.parametrize("prepare_fn", [Prepare.row_insert_param, Prepare.row_upsert_param])
+    def test_prepare_row_rejects_mixed_fp32_and_byte_half_precision_vectors(
+        self, dtype, first, second, prepare_fn
+    ):
+        fields_info = [
+            {"name": "id", "type": DataType.INT64, "is_primary": True, "auto_id": False},
+            {"name": "vec", "type": dtype, "params": {"dim": 4}},
+        ]
+        rows = [{"id": 1, "vec": first}, {"id": 2, "vec": second}]
+
+        with pytest.raises(ParamError, match="cannot mix float32 and byte/half-precision"):
+            prepare_fn("c", rows, "", fields_info, [])
+
+    @pytest.mark.parametrize(
+        "rows",
+        [
+            [
+                {"id": 1, "vec": [1.0, 2.0, 3.0, 4.0]},
+                {"id": 2, "vec": None},
+                {"id": 3, "vec": np.array([5.0, 6.0, 7.0, 8.0], dtype=np.float16)},
+            ],
+            [
+                {"id": 1, "vec": np.array([1.0, 2.0, 3.0, 4.0], dtype=np.float16)},
+                {"id": 2, "vec": None},
+                {"id": 3, "vec": [5.0, 6.0, 7.0, 8.0]},
+            ],
+        ],
+        ids=["fp32-none-fp16", "fp16-none-fp32"],
+    )
+    def test_prepare_row_nullable_rejects_mixed_fp32_and_byte_half_precision_vectors(self, rows):
+        fields_info = [
+            {"name": "id", "type": DataType.INT64, "is_primary": True, "auto_id": False},
+            {
+                "name": "vec",
+                "type": DataType.FLOAT16_VECTOR,
+                "params": {"dim": 4},
+                "nullable": True,
+            },
+        ]
+
+        with pytest.raises(ParamError, match="cannot mix float32 and byte/half-precision"):
+            Prepare.row_insert_param("c", rows, "", fields_info, [])
+
+    def test_prepare_row_nullable_allows_uniform_representation_with_nulls(self):
+        fields_info = [
+            {"name": "id", "type": DataType.INT64, "is_primary": True, "auto_id": False},
+            {
+                "name": "vec",
+                "type": DataType.FLOAT16_VECTOR,
+                "params": {"dim": 4},
+                "nullable": True,
+            },
+        ]
+        fp32_rows = [
+            {"id": 1, "vec": [1.0, 2.0, 3.0, 4.0]},
+            {"id": 2, "vec": None},
+            {"id": 3, "vec": np.array([5.0, 6.0, 7.0, 8.0], dtype=np.float32)},
+        ]
+        fp32_req = Prepare.row_insert_param("c", fp32_rows, "", fields_info, [])
+        fp32_field = self._field_data_by_name(fp32_req)["vec"]
+        assert list(fp32_field.valid_data) == [True, False, True]
+        assert fp32_field.vectors.WhichOneof("data") == "float_vector"
+        assert list(fp32_field.vectors.float_vector.data) == [
+            1.0,
+            2.0,
+            3.0,
+            4.0,
+            5.0,
+            6.0,
+            7.0,
+            8.0,
+        ]
+
+        fp16_rows = [
+            {"id": 1, "vec": np.array([1.0, 2.0, 3.0, 4.0], dtype=np.float16)},
+            {"id": 2, "vec": None},
+            {"id": 3, "vec": np.array([5.0, 6.0, 7.0, 8.0], dtype=np.float16).tobytes()},
+        ]
+        fp16_req = Prepare.row_insert_param("c", fp16_rows, "", fields_info, [])
+        fp16_field = self._field_data_by_name(fp16_req)["vec"]
+        assert list(fp16_field.valid_data) == [True, False, True]
+        assert fp16_field.vectors.WhichOneof("data") == "float16_vector"
+        assert len(fp16_field.vectors.float16_vector) == 16
+
+    def test_pack_fp32_after_existing_byte_payload_without_cache_raises(self):
+        field_data = schema_types.FieldData(type=DataType.FLOAT16_VECTOR, field_name="vec")
+        field_data.vectors.float16_vector = b"\x00\x01\x02\x03\x04\x05\x06\x07"
+        field_info = {"name": "vec", "params": {"dim": 4}}
+
+        with pytest.raises(ParamError, match="cannot mix float32 and byte/half-precision"):
+            pack_field_value_to_field_data([1.0, 2.0, 3.0, 4.0], field_data, field_info, {})
+
+    def test_pack_invalid_byte_payload_after_fp32_keeps_invalid_dtype_error(self):
+        field_data = schema_types.FieldData(type=DataType.FLOAT16_VECTOR, field_name="vec")
+        field_info = {"name": "vec", "params": {"dim": 4}}
+        pack_field_value_to_field_data([1.0, 2.0, 3.0, 4.0], field_data, field_info, {})
+
+        with pytest.raises(ParamError, match=r"Expected an np\.ndarray with dtype=float16"):
+            pack_field_value_to_field_data(
+                np.array([1, 2, 3, 4], dtype=np.int32), field_data, field_info, {}
+            )
+
+    def test_flush_vector_bytes_rejects_overwriting_float_vector_slot(self):
+        field_data = schema_types.FieldData(type=DataType.FLOAT16_VECTOR, field_name="vec")
+        field_data.vectors.float_vector.data.extend([1.0, 2.0, 3.0, 4.0])
+        cache = {id(field_data): [b"\x00\x01\x02\x03\x04\x05\x06\x07"]}
+
+        with pytest.raises(ParamError, match="cannot mix float32 and byte/half-precision"):
+            flush_vector_bytes(field_data, cache)
+        assert field_data.vectors.WhichOneof("data") == "float_vector"
+        assert list(field_data.vectors.float_vector.data) == [1.0, 2.0, 3.0, 4.0]

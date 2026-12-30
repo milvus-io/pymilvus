@@ -34,6 +34,17 @@ _LEGACY_ROW_ERROR_LABELS = {
     DataType.TIMESTAMPTZ: "string",
 }
 
+_HALF_PRECISION_VECTOR_TYPES = (DataType.FLOAT16_VECTOR, DataType.BFLOAT16_VECTOR)
+
+
+def _raise_mixed_half_precision_error(field_name: str) -> None:
+    raise ParamError(
+        message=(
+            f"cannot mix float32 and byte/half-precision vector inputs in field "
+            f"'{field_name}'; use one representation for the whole batch"
+        )
+    )
+
 
 def _error_label(dtype: DataType) -> str:
     try:
@@ -581,6 +592,11 @@ def flush_vector_bytes(
         else None
     )
     if attr_name:
+        if (
+            field_data.type in _HALF_PRECISION_VECTOR_TYPES
+            and field_data.vectors.WhichOneof("data") == "float_vector"
+        ):
+            _raise_mixed_half_precision_error(field_data.field_name)
         setattr(field_data.vectors, attr_name, b"".join(bytes_list))
 
 
@@ -664,9 +680,16 @@ def _pack_byte_vector_row(
     vector_bytes_cache: Dict[int, List[bytes]],
 ):
     try:
-        if dtype in (DataType.FLOAT16_VECTOR, DataType.BFLOAT16_VECTOR) and _is_fp32_vector_value(
-            value
-        ):
+        is_half_precision = dtype in _HALF_PRECISION_VECTOR_TYPES
+        if is_half_precision and _is_fp32_vector_value(value):
+            # VectorField.data is a protobuf oneof, so mixing float_vector and raw
+            # half-precision bytes in one batch would silently discard one side on flush.
+            attr_name = type_info.get_vector_attr(dtype)
+            if (
+                vector_bytes_cache.get(id(field_data))
+                or field_data.vectors.WhichOneof("data") == attr_name
+            ):
+                _raise_mixed_half_precision_error(field_name)
             _pack_fp32_vector_value(value, field_data)
             return
 
@@ -675,6 +698,9 @@ def _pack_byte_vector_row(
             if field_data.vectors.dim == 0:
                 field_data.vectors.dim = _get_dim(field_info)
             return
+
+        if is_half_precision and field_data.vectors.WhichOneof("data") == "float_vector":
+            _raise_mixed_half_precision_error(field_name)
 
         field_data.vectors.dim = _get_dim(field_info)
         vector_bytes_cache.setdefault(id(field_data), []).append(payload)
