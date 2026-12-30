@@ -1162,27 +1162,30 @@ class TestQueryRequest:
         assert params[QUERY_ITER_LAST_PK] == "7"
         assert params[QUERY_ITER_LAST_ELEMENT_OFFSET] == "2"
 
-    def test_query_calc_distance_kwarg(self):
-        """calc_distance passed as a top-level kwarg is serialized to JSON."""
+    @pytest.mark.parametrize(
+        "index_type,value_type",
+        [(str, float), (int, float), (np.int32, np.float32), (np.int64, np.float32)],
+    )
+    def test_query_calc_distance_kwarg(self, index_type, value_type):
+        """Sparse reference vectors serialize without changing the caller's indices."""
+        vector = {index_type(1): value_type(0.25), index_type(3): value_type(0.5)}
+        spec = {"metric_type": "IP", "field": "sparse", "vector": vector, "output_name": "score"}
         req = Prepare.query_request(
             collection_name="test",
             expr="id > 0",
             output_fields=["id"],
             partition_names=[],
-            calc_distance={
-                "metric_type": "IP",
-                "field": "sparse",
-                "vector": {"1": 0.1, "2": 0.2},
-                "output_name": "score",
-            },
+            calc_distance=spec,
         )
         params = {kv.key: kv.value for kv in req.query_params}
         assert json.loads(params["calc_distance"]) == {
             "metric_type": "IP",
             "field": "sparse",
-            "vector": {"1": 0.1, "2": 0.2},
+            "vector": {"1": 0.25, "3": 0.5},
             "output_name": "score",
         }
+        assert spec["vector"] is vector
+        assert all(isinstance(key, index_type) for key in vector)
 
     def test_query_calc_distance_expression_string(self):
         """calc_distance vector in expression form (a string) is serialized as JSON."""
