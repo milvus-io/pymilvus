@@ -670,7 +670,11 @@ class TestLocalBulkWriter:
     def test_exit_waits_for_threads(self, writer):
         mock_thread1 = MagicMock()
         mock_thread2 = MagicMock()
-        writer._working_thread = {"thread1": mock_thread1, "thread2": mock_thread2}
-        writer._exit()
+        # Each flush unregisters itself before join() returns.
+        mock_thread1.join.side_effect = lambda: writer._working_thread.pop("thread1")
+        mock_thread2.join.side_effect = lambda: writer._working_thread.pop("thread2")
+        with writer:
+            writer._working_thread = {"thread1": mock_thread1, "thread2": mock_thread2}
         mock_thread1.join.assert_called_once()
         mock_thread2.join.assert_called_once()
+        assert not writer.data_path.exists()
