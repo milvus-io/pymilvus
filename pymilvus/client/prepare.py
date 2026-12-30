@@ -2689,11 +2689,19 @@ class Prepare:
             raise ParamError(
                 message="function_chains must be a FunctionChain or a list of FunctionChain"
             )
-        if len(chains) > 1:
-            raise ParamError(message="query supports at most one QUERY_SCAN function chain")
+        supported_stages = {FunctionChainStage.QUERY_SCAN, FunctionChainStage.POST_PROCESS}
+        seen_stages = set()
         for chain in chains:
-            if chain.stage != FunctionChainStage.QUERY_SCAN:
-                raise ParamError(message="query function chains require QUERY_SCAN stage")
+            if chain.stage not in supported_stages:
+                raise ParamError(
+                    message="query function chains require QUERY_SCAN or POST_PROCESS stage"
+                )
+            if chain.stage in seen_stages:
+                stage_name = schema_types.FunctionChainStage.Name(int(chain.stage))
+                raise ParamError(
+                    message=f"query function chain stage {stage_name} appears more than once"
+                )
+            seen_stages.add(chain.stage)
             if not chain.ops:
                 raise ParamError(message="query function chain must contain at least one op")
         namespace = kwargs.get("namespace")

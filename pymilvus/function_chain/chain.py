@@ -39,8 +39,17 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple, Union
 
 import numpy as np
 
+from pymilvus.client.types import DataType
 from pymilvus.exceptions import ParamError
 from pymilvus.grpc_gen import schema_pb2
+
+_INPUT_DATA_TYPES_PARAM = "$input_data_types"
+_OUTPUT_COLUMN_STAGES = {
+    schema_pb2.FunctionChainStageQueryScan,
+    schema_pb2.FunctionChainStagePostProcess,
+}
+_RESERVED_OUTPUT_COLUMNS = {"_original_idx", "offset"}
+_VALID_PROTO_DATA_TYPES = frozenset(schema_pb2.DataType.values())
 
 
 class FunctionChainStage(IntEnum):
@@ -77,20 +86,26 @@ class ColumnRef:
     """Reference to a collection field used as a function chain argument.
 
     Args:
-        name: Name of the collection field to reference. Must be a non-empty
-            string.
+        name: Name of the collection field or JSON path (e.g., ``metadata["price"]``,
+            ``$meta["ctr"]``) to reference. Must be a non-empty string.
+        data_type: Optional :class:`DataType` hint for projecting JSON paths or
+            dynamic fields (e.g., ``DataType.BOOL``, ``DataType.INT64``,
+            ``DataType.DOUBLE``, ``DataType.VARCHAR``).
 
     Raises:
-        ParamError: If ``name`` is not a string or is empty.
+        ParamError: If ``name`` is not a non-empty string or ``data_type`` is
+            not a valid :class:`DataType`.
 
     Examples:
         Use ``ColumnRef`` directly or create one with :func:`col`::
 
-            score_ref = ColumnRef("score")
+            score_ref = ColumnRef("$score")
+            price_ref = col('metadata["price"]', data_type=DataType.DOUBLE)
             expr = fn.round_decimal(score_ref, decimal=3)
     """
 
     name: str
+    data_type: Optional[DataType] = None
 
     def __post_init__(self):
         if not isinstance(self.name, str):
@@ -99,6 +114,18 @@ class ColumnRef:
             )
         if not self.name:
             raise ParamError(message="Column name must not be empty")
+        if self.data_type is not None:
+            if isinstance(self.data_type, bool) or not isinstance(self.data_type, int):
+                raise ParamError(
+                    message=(
+                        f"Column data_type must be a DataType or int, "
+                        f"got {type(self.data_type).__name__}"
+                    )
+                )
+            if int(self.data_type) not in _VALID_PROTO_DATA_TYPES:
+                raise ParamError(message=f"Unknown column data_type: {self.data_type}")
+            normalized = DataType(int(self.data_type))
+            object.__setattr__(self, "data_type", normalized)
 
     def to_proto(self) -> schema_pb2.FunctionChainExprArg:
         return schema_pb2.FunctionChainExprArg(
@@ -106,22 +133,25 @@ class ColumnRef:
         )
 
 
-def col(name: str) -> ColumnRef:
+def col(name: str, data_type: Optional[Union[DataType, int]] = None) -> ColumnRef:
     """Create a column reference for use in a function chain expression.
 
     Args:
-        name: Name of the collection field to reference. Must be a non-empty
-            string.
+        name: Name of the collection field or JSON path to reference. Must be a
+            non-empty string.
+        data_type: Optional :class:`DataType` projection hint required when
+            referencing JSON paths or dynamic fields.
 
     Returns:
         A :class:`ColumnRef` that serializes as a column argument.
 
     Examples:
-        Pass collection fields as expression inputs::
+        Pass collection fields or typed JSON paths as expression inputs::
 
             expr = fn.round_decimal(col("$score"), decimal=3)
+            price = col('metadata["price"]', data_type=DataType.DOUBLE)
     """
-    return ColumnRef(name)
+    return ColumnRef(name, data_type=data_type)
 
 
 FunctionChainArg = Union[ColumnRef, Any]
@@ -185,6 +215,24 @@ def _column_name(value: Union[str, ColumnRef], param_name: str) -> str:
     if isinstance(value, str) and value:
         return value
     raise ParamError(message=f"{param_name} must be a non-empty string or ColumnRef")
+
+
+def _column_data_type_hint(value: Union[str, ColumnRef]) -> int:
+    if isinstance(value, ColumnRef) and value.data_type is not None:
+        return int(value.data_type)
+    return int(DataType.NONE)
+
+
+def _input_data_types_from_columns(columns: Sequence[Union[str, ColumnRef]]) -> Optional[List[int]]:
+    hints = [_column_data_type_hint(column) for column in columns]
+    if any(hint != int(DataType.NONE) for hint in hints):
+        return hints
+    return None
+
+
+def _input_data_types_from_expr(expr: "FunctionChainExpr") -> Optional[List[int]]:
+    col_args = [arg for arg in expr.args if isinstance(arg, ColumnRef)]
+    return _input_data_types_from_columns(col_args)
 
 
 @dataclass(frozen=True)
@@ -280,7 +328,12 @@ class FunctionChainOp:
             proto.expr.CopyFrom(self.expr.to_proto())
         proto.inputs.extend(self.inputs)
         proto.outputs.extend(self.outputs)
-        _copy_param_map(proto.params, self.params)
+        params = dict(self.params)
+        if self.expr is not None and _INPUT_DATA_TYPES_PARAM not in params:
+            input_data_types = _input_data_types_from_expr(self.expr)
+            if input_data_types is not None:
+                params[_INPUT_DATA_TYPES_PARAM] = input_data_types
+        _copy_param_map(proto.params, params)
         return proto
 
 
@@ -334,8 +387,9 @@ class FunctionChain:
         Args:
             stage: Execution stage where the chain should run.
             name: Optional chain name.
-            output_columns: QueryScan columns to return alongside ordinary fields.
-                Exporting columns requires a non-empty chain name. Omit to filter only.
+            output_columns: QueryScan or PostProcess columns to return alongside
+                ordinary fields. Exporting columns requires a non-empty chain name.
+                Omit to filter/reorder without exporting computed columns.
         """
         try:
             self._stage = FunctionChainStage(stage)
@@ -353,10 +407,13 @@ class FunctionChain:
             raise ParamError(message="output_columns must be a list or tuple of non-empty strings")
         if len(set(output_columns)) != len(output_columns):
             raise ParamError(message="output_columns must be unique")
-        if "_original_idx" in output_columns:
-            raise ParamError(message="output_columns contains reserved name: _original_idx")
-        if output_columns and (self._stage != FunctionChainStage.QUERY_SCAN or not name):
-            raise ParamError(message="output_columns requires a named QUERY_SCAN function chain")
+        for reserved in sorted(_RESERVED_OUTPUT_COLUMNS):
+            if reserved in output_columns:
+                raise ParamError(message=f"output_columns contains reserved name: {reserved}")
+        if output_columns and (int(self._stage) not in _OUTPUT_COLUMN_STAGES or not name):
+            raise ParamError(
+                message="output_columns requires a named QUERY_SCAN or POST_PROCESS function chain"
+            )
         self._output_columns = tuple(output_columns)
 
     @property
@@ -367,17 +424,25 @@ class FunctionChain:
     def grep(
         self, value: Union[str, ColumnRef], *, arguments: str, output: str = "matches"
     ) -> "FunctionChain":
-        """Filter query candidates by matching a VarChar/Text field.
+        """Filter query candidates by matching a VarChar, Text, or declared JSON field/path.
 
-        ``arguments`` is an rg-style string, for example ``-i -e 'timeout'``.
-        It is forwarded unchanged; the server validates supported flags and patterns.
-        Export ``output`` through ``output_columns`` to return JSON matching-line
-        details (content, line_number, line_start_offset, starts, ends). ``line_number``
-        is one-based, while offsets and spans are UTF-8 byte offsets. Spans are
-        relative to the line; ``line_start_offset`` is relative to the input field.
-        Use query's limit/offset for pagination. Requires a server supporting QueryScan;
-        older servers may ignore function chains. The current server supports one grep
-        op and excludes count, aggregation, order-by and query iterators.
+        ``value`` accepts a declared VarChar/Text field, a declared JSON field (document
+        mode), or a concrete JSON string path such as ``payload["message"]`` (path mode).
+        Dynamic fields (``$meta`` / ``$meta[...]``) are rejected by the server.
+
+        ``arguments`` is an rg-style string, for example ``-i -e 'timeout'`` or
+        ``-C 2 -e 'error'`` or ``-c -e 'error'``. It is forwarded unchanged; the server
+        validates supported flags and patterns. Export ``output`` through
+        ``output_columns`` to return structured JSON match results (details items with
+        ``type``, ``text``, ``line_number``, ``absolute_offset``, ``starts``, ``ends``;
+        ``-c`` returns a count summary; ``-l`` returns ``{}``). ``line_number`` is
+        one-based, while offsets and spans are UTF-8 byte offsets: ``absolute_offset``
+        is the item ``text``'s zero-based byte offset within the input field (the line,
+        or the match when ``-o`` is set), whereas ``starts`` and ``ends`` are half-open
+        byte offsets relative to that ``text``. Use query's limit/offset for pagination.
+        Requires a server supporting QueryScan; older servers may ignore function chains.
+        The current server supports one grep op and excludes count, aggregation, group-by,
+        order-by and query iterators.
         """
         if self._stage != FunctionChainStage.QUERY_SCAN:
             raise ParamError(message="grep requires QUERY_SCAN stage")
@@ -467,31 +532,52 @@ class FunctionChain:
         self._ops.append(FunctionChainOp(op="merge", params=params))
         return self
 
-    def map(self, output: str, expr: FunctionChainExpr) -> "FunctionChain":
-        """Append a map operation that writes an expression result to an output field.
+    def map(self, output: Union[str, Sequence[str]], expr: FunctionChainExpr) -> "FunctionChain":
+        """Append a map operation that writes expression result(s) to output field(s).
 
         Args:
-            output: Name of the output field produced by the expression. Must be
-                a non-empty string.
+            output: Name of the output field, or a non-empty list/tuple of output
+                field names for multi-output expressions such as ``fn.py_udf``.
             expr: Function expression to evaluate for each input item.
 
         Returns:
             ``self`` so calls can be chained fluently.
 
         Raises:
-            ParamError: If ``output`` is empty or ``expr`` is not a
+            ParamError: If ``output`` is invalid or ``expr`` is not a
                 :class:`FunctionChainExpr`.
 
         Examples:
             Round a score into a new output field::
 
                 chain.map("rounded_score", fn.round_decimal(col("$score"), decimal=3))
+
+            Write multiple output columns from a PyUDF expression::
+
+                chain.map(["score_a", "score_b"], fn.py_udf(col("text"), resource_name="my_udf"))
         """
-        if not isinstance(output, str) or not output:
-            raise ParamError(message="Function chain map output must be a non-empty string")
+        if isinstance(output, str):
+            if not output:
+                raise ParamError(message="Function chain map output must be a non-empty string")
+            outputs: Tuple[str, ...] = (output,)
+        elif (
+            isinstance(output, (list, tuple))
+            and len(output) > 0
+            and all(isinstance(name, str) and name for name in output)
+        ):
+            if len(set(output)) != len(output):
+                raise ParamError(message="Function chain map outputs must be unique")
+            outputs = tuple(output)
+        else:
+            raise ParamError(
+                message=(
+                    "Function chain map output must be a non-empty string or "
+                    "non-empty list/tuple of non-empty strings"
+                )
+            )
         if not isinstance(expr, FunctionChainExpr):
             raise ParamError(message="Function chain map expr must be a FunctionChainExpr")
-        self._ops.append(FunctionChainOp(op="map", expr=expr, outputs=(output,)))
+        self._ops.append(FunctionChainOp(op="map", expr=expr, outputs=outputs))
         return self
 
     def sort(
@@ -525,10 +611,15 @@ class FunctionChain:
             raise ParamError(message="Function chain sort desc must be a boolean")
         params: Dict[str, Any] = {"column": column, "desc": desc}
         inputs = [column]
+        input_cols: List[Union[str, ColumnRef]] = [by]
         if tie_break_col is not None:
             tie_break_name = _column_name(tie_break_col, "tie_break_col")
             params["tie_break_col"] = tie_break_name
             inputs.append(tie_break_name)
+            input_cols.append(tie_break_col)
+        input_data_types = _input_data_types_from_columns(input_cols)
+        if input_data_types is not None:
+            params[_INPUT_DATA_TYPES_PARAM] = input_data_types
         self._ops.append(FunctionChainOp(op="sort", inputs=tuple(inputs), params=params))
         return self
 
