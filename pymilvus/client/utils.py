@@ -306,11 +306,28 @@ def get_server_type(host: str):
     return ZILLIZ if (isinstance(host, str) and "zilliz" in host.lower()) else MILVUS
 
 
+def _json_default(obj: Any):
+    # numpy arrays/scalars are common vector representations in pymilvus
+    # (e.g. the reference vector of calc_distance); convert them to JSON-native
+    # types instead of raising a bare TypeError.
+    try:
+        import numpy as np
+    except ImportError:  # pragma: no cover
+        np = None
+    if np is not None:
+        if isinstance(obj, np.ndarray):
+            return obj.tolist()
+        if isinstance(obj, np.generic):
+            return obj.item()
+    msg = f"Object of type {type(obj).__name__} is not JSON serializable"
+    raise TypeError(msg)
+
+
 def dumps(v: Union[dict, str]) -> str:
     # Use JSON serialization for dicts to ensure proper formatting
     # For other types (strings, numbers, booleans), use str() to maintain compatibility
     if isinstance(v, dict):
-        return json.dumps(v, ensure_ascii=False, separators=(",", ":"))
+        return json.dumps(v, ensure_ascii=False, separators=(",", ":"), default=_json_default)
     return str(v)
 
 
