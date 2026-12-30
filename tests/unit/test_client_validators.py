@@ -20,7 +20,10 @@ from pymilvus.client.check import (
     is_legal_ids,
     is_legal_index_name,
     is_legal_index_size,
+    is_legal_itopk_size,
     is_legal_limit,
+    is_legal_max_iterations,
+    is_legal_min_iterations,
     is_legal_nlist,
     is_legal_nprobe,
     is_legal_output_fields,
@@ -34,7 +37,9 @@ from pymilvus.client.check import (
     is_legal_replica_number,
     is_legal_role_name,
     is_legal_round_decimal,
+    is_legal_search_width,
     is_legal_table_name,
+    is_legal_team_size,
     is_legal_timeout,
     is_legal_topk,
     is_legal_user,
@@ -362,10 +367,30 @@ class TestMiscValidators:
     def test_is_legal_replica_number(self):
         assert is_legal_replica_number(1) is True
         assert is_legal_replica_number("1") is False
+        assert is_legal_replica_number(True) is False
+        assert is_legal_replica_number(False) is False
 
     def test_is_legal_index_size(self):
         assert is_legal_index_size(1024) is True
         assert is_legal_index_size("1024") is False
+        assert is_legal_index_size(True) is False
+        assert is_legal_index_size(False) is False
+
+    @pytest.mark.parametrize(
+        "validator",
+        [
+            is_legal_port,
+            is_legal_itopk_size,
+            is_legal_search_width,
+            is_legal_min_iterations,
+            is_legal_max_iterations,
+            is_legal_team_size,
+        ],
+    )
+    def test_scalar_validators_reject_bool(self, validator):
+        assert validator(1) is True
+        assert validator(True) is False
+        assert validator(False) is False
 
     def test_is_legal_topk(self):
         assert is_legal_topk(10) is True
