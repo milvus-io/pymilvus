@@ -13,6 +13,7 @@
 import copy
 import logging
 import pathlib
+import sys
 import threading
 from typing import Callable, Tuple, Union
 from urllib import parse
@@ -309,7 +310,8 @@ class Connections(metaclass=SingleInstanceMetaClass):
                    The file stores the local database persistently and is created if it does
                    not exist. Its parent directory must already exist. Install the optional
                    dependency with `pip install 'pymilvus[milvus_lite]'` to use this mode.
-                   Milvus Lite is not supported on Windows.
+                   Milvus Lite 3.x requires Python 3.10 or newer and supports Linux,
+                   macOS, and Windows.
                 * host (str, Optional) -- The host of Milvus instance. Default at "localhost",
                     PyMilvus will fill in the default host if only port is provided.
                 * port (str/int, Optional) -- The port of Milvus instance. Default at 19530,
@@ -358,9 +360,16 @@ class Connections(metaclass=SingleInstanceMetaClass):
                     server_manager_instance,
                 )
             except ImportError as e:
+                if sys.version_info < (3, 10):
+                    raise ConnectionConfigException(
+                        message="milvus-lite is required for local database connections, "
+                        "and milvus-lite>=3.0.0 requires Python 3.10 or newer. "
+                        "Please upgrade Python to 3.10+ and install it with: "
+                        "pip install 'pymilvus[milvus_lite]'"
+                    ) from e
                 raise ConnectionConfigException(
                     message="milvus-lite is required for local database connections. "
-                    "Please install it with: pip install pymilvus[milvus_lite]"
+                    "Please install it with: pip install 'pymilvus[milvus_lite]'"
                 ) from e
 
             local_uri = server_manager_instance.start_and_get_uri(kwargs["uri"])

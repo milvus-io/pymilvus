@@ -351,6 +351,45 @@ class TestConnectionConfig:
             with pytest.raises(ConnectionConfigException, match="milvus-lite is required"):
                 ConnectionConfig.from_uri(db_path)
 
+    def test_milvus_lite_import_error_python_39(self, tmp_path):
+        """Helpful Python 3.10+ upgrade guidance when milvus-lite fails to import on Python <3.10."""
+        db_path = str(tmp_path / "test.db")
+
+        with patch("pymilvus.client.connection_manager.sys.version_info", (3, 9, 18)):
+            with patch.dict(
+                "sys.modules", {"milvus_lite": None, "milvus_lite.server_manager": None}
+            ):
+                with pytest.raises(ConnectionConfigException, match=r"Python 3\.10 or newer"):
+                    ConnectionConfig.from_uri(db_path)
+
+    def test_milvus_lite_extra_supports_windows_py310_plus(self):
+        """pyproject.toml milvus_lite extra includes Windows on Python >=3.10 and excludes 3.9."""
+        import pathlib  # noqa: PLC0415
+        import re  # noqa: PLC0415
+
+        from packaging.requirements import Requirement  # noqa: PLC0415
+
+        pyproject_path = pathlib.Path(__file__).resolve().parents[2] / "pyproject.toml"
+        text = pyproject_path.read_text(encoding="utf-8")
+        match = re.search(r"milvus_lite\s*=\s*\[(.*?)\]", text, re.DOTALL)
+        assert match is not None
+        entries = re.findall(r'"([^"]+)"', match.group(1))
+        reqs = [Requirement(entry) for entry in entries]
+        milvus_lite_reqs = [r for r in reqs if r.name == "milvus-lite"]
+        assert len(milvus_lite_reqs) == 1
+        req = milvus_lite_reqs[0]
+
+        assert "3.0.0" in req.specifier
+        assert "3.2.2" in req.specifier
+        assert "2.5.1" not in req.specifier
+        assert req.marker is not None
+        assert req.marker.evaluate({"sys_platform": "win32", "python_version": "3.10"}) is True
+        assert req.marker.evaluate({"sys_platform": "win32", "python_version": "3.12"}) is True
+        assert req.marker.evaluate({"sys_platform": "linux", "python_version": "3.10"}) is True
+        assert req.marker.evaluate({"sys_platform": "darwin", "python_version": "3.12"}) is True
+        assert req.marker.evaluate({"sys_platform": "linux", "python_version": "3.9"}) is False
+        assert req.marker.evaluate({"sys_platform": "win32", "python_version": "3.9"}) is False
+
     def test_milvus_lite_returns_none(self, tmp_path):
         """ConnectionConfigException when start_and_get_uri returns None."""
         db_path = str(tmp_path / "test.db")
