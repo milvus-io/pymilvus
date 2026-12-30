@@ -4,11 +4,14 @@ import tempfile
 from pathlib import Path
 from unittest.mock import patch
 
+import ml_dtypes
 import numpy as np
 import pyarrow as pa
+import pyarrow.parquet as pq
 import pytest
 from pymilvus.bulk_writer.buffer import Buffer
-from pymilvus.bulk_writer.constants import DYNAMIC_FIELD_NAME, BulkFileType
+from pymilvus.bulk_writer.constants import DYNAMIC_FIELD_NAME, MB, BulkFileType
+from pymilvus.bulk_writer.local_bulk_writer import LocalBulkWriter
 from pymilvus.client.types import DataType
 from pymilvus.exceptions import MilvusException
 from pymilvus.orm.schema import CollectionSchema, FieldSchema
@@ -764,6 +767,89 @@ class TestBufferExtended:
         assert len(files) == 1
         schema_arg = mock_to_parquet.call_args.kwargs["schema"]
         assert schema_arg.field("float16_vector").type == pa.list_(pa.float32())
+
+    @pytest.mark.parametrize(
+        ("vector_type", "np_dtype"),
+        [
+            pytest.param(DataType.FLOAT16_VECTOR, np.float16, id="float16"),
+            pytest.param(DataType.BFLOAT16_VECTOR, ml_dtypes.bfloat16, id="bfloat16"),
+        ],
+    )
+    def test_persist_parquet_nullable_half_precision_vectors(self, vector_type, np_dtype):
+        """Test Parquet persist preserves None for nullable float16/bfloat16 vectors."""
+        schema = CollectionSchema(
+            fields=[
+                FieldSchema(name="id", dtype=DataType.INT64, is_primary=True),
+                FieldSchema(name="vec", dtype=vector_type, dim=4, nullable=True),
+            ]
+        )
+        raw_bytes = np.array([1.0, 2.0, 3.0, 4.0], dtype=np_dtype).tobytes()
+
+        # Mixed null + bytes
+        buffer_bytes = Buffer(schema, BulkFileType.PARQUET)
+        buffer_bytes.append_row({"id": 1, "vec": None})
+        buffer_bytes.append_row({"id": 2, "vec": raw_bytes})
+
+        # Mixed null + float list
+        buffer_list = Buffer(schema, BulkFileType.PARQUET)
+        buffer_list.append_row({"id": 1, "vec": None})
+        buffer_list.append_row({"id": 2, "vec": [1.0, 2.0, 3.0, 4.0]})
+
+        # All-null batch
+        buffer_all_null = Buffer(schema, BulkFileType.PARQUET)
+        buffer_all_null.append_row({"id": 1, "vec": None})
+        buffer_all_null.append_row({"id": 2, "vec": None})
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            bytes_file = buffer_bytes.persist(str(Path(temp_dir) / "bytes"))[0]
+            list_file = buffer_list.persist(str(Path(temp_dir) / "list"))[0]
+            null_file = buffer_all_null.persist(str(Path(temp_dir) / "all_null"))[0]
+
+            bytes_table = pq.read_table(bytes_file)
+            assert bytes_table.schema.field("vec").type == pa.list_(pa.uint8())
+            assert bytes_table.to_pydict()["vec"] == [None, list(raw_bytes)]
+
+            list_table = pq.read_table(list_file)
+            assert list_table.schema.field("vec").type == pa.list_(pa.float32())
+            assert list_table.to_pydict()["vec"] == [None, [1.0, 2.0, 3.0, 4.0]]
+
+            null_table = pq.read_table(null_file)
+            assert null_table.schema.field("vec").type == pa.list_(pa.uint8())
+            assert null_table.to_pydict()["vec"] == [None, None]
+
+    @pytest.mark.parametrize(
+        ("vector_type", "np_dtype"),
+        [
+            pytest.param(DataType.FLOAT16_VECTOR, np.float16, id="float16"),
+            pytest.param(DataType.BFLOAT16_VECTOR, ml_dtypes.bfloat16, id="bfloat16"),
+        ],
+    )
+    def test_local_bulk_writer_parquet_nullable_half_precision_vectors(self, vector_type, np_dtype):
+        """Test LocalBulkWriter end-to-end Parquet persistence with nullable half-precision vectors."""
+        schema = CollectionSchema(
+            fields=[
+                FieldSchema(name="id", dtype=DataType.INT64, is_primary=True),
+                FieldSchema(name="vec", dtype=vector_type, dim=4, nullable=True),
+            ]
+        )
+        vec = np.array([1.0, 2.0, 3.0, 4.0], dtype=np_dtype)
+        with tempfile.TemporaryDirectory() as temp_dir:
+            writer = LocalBulkWriter(
+                schema=schema,
+                local_path=temp_dir,
+                chunk_size=128 * MB,
+                file_type=BulkFileType.PARQUET,
+            )
+            writer.append_row({"id": 1})
+            writer.append_row({"id": 2, "vec": None})
+            writer.append_row({"id": 3, "vec": vec})
+
+            parquet_file = writer._buffer.persist(str(Path(temp_dir) / "e2e"))[0]
+            table = pq.read_table(parquet_file)
+            assert table.to_pydict() == {
+                "id": [1, 2, 3],
+                "vec": [None, None, list(vec.tobytes())],
+            }
 
     def test_persist_csv_nullable_vectors_use_default_nullkey(self):
         """Test CSV persist keeps nullable vectors empty by default"""
