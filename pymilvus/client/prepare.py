@@ -2807,6 +2807,13 @@ class Prepare:
         # server as a JSON-string query param.
         calc_distance = kwargs.get("calc_distance")
         if calc_distance is not None:
+            if isinstance(calc_distance, dict) and isinstance(calc_distance.get("vector"), dict):
+                # JSON's default encoder handles NumPy values but is not called for keys.
+                vector = {
+                    int(index) if isinstance(index, np.integer) else index: value
+                    for index, value in calc_distance["vector"].items()
+                }
+                calc_distance = {**calc_distance, "vector": vector}
             req.query_params.append(
                 common_types.KeyValuePair(key="calc_distance", value=utils.dumps(calc_distance))
             )
