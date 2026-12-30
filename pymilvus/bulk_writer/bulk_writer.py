@@ -227,6 +227,8 @@ class BulkWriter:
                     row_size += self._verify_text(ele, field)
                 else:
                     row_size += self._verify_scalar(ele, element_type, prefix)
+                    if element_type in (DataType.FLOAT, DataType.DOUBLE):
+                        x[index] = float(ele)
             except MilvusException as err:
                 self._throw(f"{prefix}[{index}]: {err.message}")
 
@@ -324,6 +326,10 @@ class BulkWriter:
                     row[field.name] = row[field.name].item()
 
                 row_size = row_size + self._verify_scalar(row[field.name], dtype, field.name)
+                # store ints as float so the column stays float64; an int-only column
+                # becomes int64 and Arrow refuses ints above 2**53 at flush
+                if dtype in (DataType.FLOAT, DataType.DOUBLE):
+                    row[field.name] = float(row[field.name])
 
         return row_size
 
