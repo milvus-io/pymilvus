@@ -91,7 +91,9 @@ def entity_is_sparse_matrix(entity: Any):
             return False
         for item in entity:
             if SciPyHelper.is_scipy_sparse(item):
-                return item.shape[0] == 1
+                if item.shape[0] != 1:
+                    return False
+                continue
             if not isinstance(item, dict) and not isinstance(item, list):
                 return False
             pairs = item.items() if isinstance(item, dict) else item
