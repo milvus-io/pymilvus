@@ -231,6 +231,9 @@ def is_legal_search_data(data: Any) -> bool:
     if not isinstance(data, (list, np.ndarray)):
         return False
 
+    if len(data) == 0:
+        return False
+
     return all(isinstance(vector, (list, bytes, np.ndarray, str)) for vector in data)
 
 

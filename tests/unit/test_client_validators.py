@@ -34,6 +34,7 @@ from pymilvus.client.check import (
     is_legal_replica_number,
     is_legal_role_name,
     is_legal_round_decimal,
+    is_legal_search_data,
     is_legal_table_name,
     is_legal_timeout,
     is_legal_topk,
@@ -182,6 +183,22 @@ def test_is_legal_timeout(value, expected):
 )
 def test_is_legal_limit(value, expected):
     assert is_legal_limit(value) is expected
+
+
+@pytest.mark.parametrize(
+    "value,expected",
+    [
+        ([[0.1, 0.2]], True),
+        ([[0.1, 0.2], [0.3, 0.4]], True),
+        (np.array([[0.1, 0.2]]), True),
+        ([], False),
+        (np.array([]), False),
+        ("not-a-list", False),
+        ([[0.1], 123], False),
+    ],
+)
+def test_is_legal_search_data(value, expected):
+    assert is_legal_search_data(value) is expected
 
 
 @pytest.mark.parametrize(

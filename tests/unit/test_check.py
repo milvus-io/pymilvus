@@ -9,6 +9,7 @@ import pytest
 from pymilvus import *
 from pymilvus.client import get_commit
 from pymilvus.client.check import (
+    check_id_and_data,
     check_pass_param,
     is_legal_address,
     is_legal_host,
@@ -21,6 +22,7 @@ from pymilvus.client.utils import (
     mkts_from_hybridts,
     mkts_from_unixtime,
 )
+from pymilvus.exceptions import ParamError
 
 log = logging.getLogger(__name__)
 
@@ -137,6 +139,21 @@ class TestCheckPassParam:
         with pytest.raises(TypeError):
             a = {[i * j for i in range(20) for j in range(20)]}
             check_pass_param(search_data=a)
+
+
+class TestCheckIdAndData:
+    """check_id_and_data runs before any RPC in grpc_handler.search, which is the
+    path MilvusClient.search takes, so empty data is rejected there instead of
+    failing later inside the placeholder builder."""
+
+    def test_rejects_empty_search_data(self):
+        with pytest.raises(ParamError):
+            check_id_and_data(None, [])
+        with pytest.raises(ParamError):
+            check_id_and_data(None, np.array([]))
+
+    def test_accepts_non_empty_search_data(self):
+        check_id_and_data(None, [[0.1, 0.2]])
 
 
 class TestGenTS:
