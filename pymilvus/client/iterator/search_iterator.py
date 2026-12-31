@@ -207,6 +207,7 @@ class SearchIterator:
     def __set_up_collection_id(self):
         res = self._handler.describe_collection(
             self._collection_name,
+            timeout=self._iterator_params["timeout"],
             context=self._context,
             **self._rpc_options,
         )
@@ -521,7 +522,7 @@ class SearchIteratorV2:
 
         self._handler = handler
         self._context = context
-        self._set_up_collection_id(collection_name)
+        self._set_up_collection_id(collection_name, timeout)
         search_options = self._rpc_options.copy()
         search_options[COLLECTION_ID] = self._collection_id
         self._params = {
@@ -546,9 +547,10 @@ class SearchIteratorV2:
         self._batch_size = batch_size
         self._probe_for_compability(self._params)
 
-    def _set_up_collection_id(self, collection_name: str):
+    def _set_up_collection_id(self, collection_name: str, timeout: float | None):
         res = self._handler.describe_collection(
             collection_name,
+            timeout=timeout,
             context=self._context,
             **self._rpc_options,
         )

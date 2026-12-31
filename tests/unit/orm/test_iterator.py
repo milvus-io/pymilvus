@@ -353,7 +353,9 @@ class TestQueryIteratorInit:
             expr="pk > 0",
             output_fields=["pk"],
             schema=_SCHEMA_DICT,
+            timeout=1.25,
         )
+        conn.describe_collection.assert_called_once_with("test", timeout=1.25, context=None)
         assert qi._collection_name == "test"
         assert qi._collection_id == 999
         assert qi._pk_field_name == "pk"
@@ -898,7 +900,9 @@ class TestSearchIteratorInit:
             param={METRIC_TYPE: "L2", PARAMS: {}},
             batch_size=10,
             schema=_SEARCH_SCHEMA_DICT,
+            timeout=1.25,
         )
+        assert conn.describe_collection.call_args.kwargs["timeout"] == 1.25
         assert si._init_success is True
         assert si._session_ts == 500
 

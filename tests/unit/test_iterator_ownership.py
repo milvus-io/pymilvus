@@ -163,6 +163,7 @@ def test_query_iterator_keeps_handler_identity_and_call_context_across_pages():
     iterator.close()
 
     assert handler.describe_calls[0][1] == {
+        "timeout": None,
         "context": context,
         "cluster_id": "cluster",
     }
@@ -383,6 +384,7 @@ def test_search_v1_keeps_handler_identity_and_context_across_pages():
     assert first_page[0].transport == "before"
     assert second_page[0].transport == "after"
     assert handler.describe_calls[0][1] == {
+        "timeout": None,
         "context": context,
         "cluster_id": "cluster",
         "iterator": "True",
@@ -548,6 +550,7 @@ def test_search_v2_keeps_handler_identity_and_context_across_probe_and_pages():
     assert first_page[0].transport == "after"
     assert second_page[0].transport == "after"
     assert handler.describe_calls[0][1] == {
+        "timeout": None,
         "context": context,
         "cluster_id": "cluster",
     }

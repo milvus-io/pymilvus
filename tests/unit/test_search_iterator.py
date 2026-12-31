@@ -102,8 +102,8 @@ class TestSearchIteratorV2:
                 batch_size=100,
             )
 
-    def test_context_passed_to_describe_collection(self, mock_connection, search_data):
-        """Regression test for #3270: context (db_name) must be forwarded to describe_collection"""
+    def test_context_and_timeout_passed_to_describe_collection(self, mock_connection, search_data):
+        """Forward the database context and RPC timeout during iterator initialization."""
         ctx = CallContext(db_name="nondefault")
         mock_connection.search.return_value = self.create_mock_search_result()
 
@@ -113,9 +113,12 @@ class TestSearchIteratorV2:
             collection_name="test_collection",
             data=search_data,
             batch_size=100,
+            timeout=1.25,
         )
 
-        mock_connection.describe_collection.assert_called_once_with("test_collection", context=ctx)
+        mock_connection.describe_collection.assert_called_once_with(
+            "test_collection", timeout=1.25, context=ctx
+        )
 
     @patch("pymilvus.client.search_iterator.SearchIteratorV2._probe_for_compability")
     def test_next_without_external_filter(self, mock_probe, mock_connection, search_data):

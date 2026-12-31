@@ -1381,6 +1381,9 @@ class TestMilvusClientSearchOps:
         }
         handler = _make_handler()
         handler._get_schema.return_value = (schema, 100)
+        index = MagicMock(index_name="vector")
+        index.params = [MagicMock(key="metric_type", value="L2")]
+        handler.list_indexes.return_value = [index]
         search_iterator = MagicMock()
         with patch("pymilvus.client.grpc_handler.GrpcHandler", return_value=handler):
             client = MilvusClient()
@@ -1394,12 +1397,14 @@ class TestMilvusClientSearchOps:
                 result = client.search_iterator(
                     "col",
                     data=[[0.1, 0.2]],
-                    search_params={"metric_type": "L2"},
+                    timeout=1.25,
                 )
 
         assert result is search_iterator
         mock_v1.assert_called_once()
         assert mock_v1.call_args.kwargs["ann_field"] == "vector"
+        assert mock_v1.call_args.kwargs["param"]["metric_type"] == "L2"
+        assert handler.list_indexes.call_args.kwargs["timeout"] == 1.25
 
 
 class TestMilvusClientSession:
