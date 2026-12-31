@@ -1,8 +1,8 @@
+import json
 import logging
 from typing import Any, Dict, List, Optional, Tuple, Union
 
 import numpy as np
-import orjson
 
 from pymilvus.client.types import DataType
 from pymilvus.exceptions import MilvusException
@@ -15,7 +15,7 @@ from .type_info import (
     is_byte_vector_type,
     is_dense_vector_type,
     is_scalar_type,
-    is_sparse_vector_type,
+    is_vector_type,
     row_width,
 )
 
@@ -27,11 +27,11 @@ def _is_eager_scalar(dtype: DataType) -> bool:
 
 
 def _is_lazy_result_field(dtype: DataType) -> bool:
-    return (
-        is_dense_vector_type(dtype)
-        or is_sparse_vector_type(dtype)
-        or dtype in {DataType.JSON, DataType._ARRAY_OF_STRUCT, DataType._ARRAY_OF_VECTOR}
-    )
+    return is_vector_type(dtype) or dtype in {
+        DataType.JSON,
+        DataType._ARRAY_OF_STRUCT,
+        DataType._ARRAY_OF_VECTOR,
+    }
 
 
 def _dense_result_slice_width(dtype: DataType, dim: int) -> Optional[int]:
@@ -61,6 +61,8 @@ class HybridHits(list):
         highlight_results: List[common_pb2.HighlightResult],
         pk_name: str,
         all_offsets: Optional[List[int]] = None,
+        *,
+        vector_decoders: Optional[Dict[int, field_data_extractors.VectorFieldDecoder]] = None,
     ):
         self.ids = all_pks[start:end]
         self.distances = all_scores[start:end]
@@ -70,7 +72,7 @@ class HybridHits(list):
         self.lazy_field_data = []
         self.has_materialized = False
         self.start = start
-        self._prefix_sum_cache = {}
+        self._vector_decoders = vector_decoders
 
         offsets = all_offsets[start:end] if all_offsets else None
 
@@ -131,44 +133,30 @@ class HybridHits(list):
         self.materialize()
         return super().__iter__()
 
-    def _get_physical_index(self, field_data: Any, logical_index: int) -> int:
-        """Calculate physical index for nullable vectors with sparse storage.
-
-        Uses prefix sum for O(1) lookup instead of O(n) iteration.
-        Caches prefix sum in instance variable using field_data id as key.
-        """
-        field_id = id(field_data)
-        if field_id not in self._prefix_sum_cache:
-            if len(field_data.valid_data) == 0:
-                self._prefix_sum_cache[field_id] = None
-            else:
-                self._prefix_sum_cache[field_id] = np.cumsum(
-                    [0] + [1 if v else 0 for v in field_data.valid_data]
-                )
-        prefix_sum = self._prefix_sum_cache[field_id]
-        if prefix_sum is None:
-            return logical_index
-        return int(prefix_sum[logical_index])
+    def _vector_decoder(self, column: int, field_data: schema_pb2.FieldData):
+        decoders = self._vector_decoders
+        if decoders is None:
+            return field_data_extractors.VectorFieldDecoder(field_data)
+        if column not in decoders:
+            decoders[column] = field_data_extractors.VectorFieldDecoder(field_data)
+        return decoders[column]
 
     def materialize(self):
         if not self.has_materialized:
             n = len(self)
-            for field_data in self.lazy_field_data:
+            for column, field_data in enumerate(self.lazy_field_data):
                 field_name = field_data.field_name
 
-                if is_dense_vector_type(field_data.type) or field_data.type in (
-                    DataType.SPARSE_FLOAT_VECTOR,
-                    DataType._ARRAY_OF_VECTOR,
-                ):
+                if is_vector_type(field_data.type):
+                    values = self._vector_decoder(column, field_data).iter_range(
+                        self.start, self.start + n
+                    )
+                    for i, value in enumerate(values):
+                        self.get_raw_item(i)["entity"][field_name] = value
+                elif field_data.type == DataType._ARRAY_OF_VECTOR:
                     for i in range(n):
-                        item = self.get_raw_item(i)
-                        actual_idx = self.start + i
-                        item["entity"][field_name] = field_data_extractors.decode_cell(
-                            field_data,
-                            actual_idx,
-                            physical_index_override=self._get_physical_index(
-                                field_data, actual_idx
-                            ),
+                        self.get_raw_item(i)["entity"][field_name] = (
+                            field_data_extractors.decode_cell(field_data, self.start + i)
                         )
                 elif field_data.type == DataType.JSON:
                     idx = self.start
@@ -211,6 +199,8 @@ class HybridHits(list):
                     msg = f"Unsupported field type: {field_data.type}"
                     raise MilvusException(msg)
 
+        # Release any copied byte payloads once the last query has consumed them.
+        self._vector_decoders = None
         self.has_materialized = True
 
     __repr__ = __str__
@@ -354,9 +344,20 @@ class SearchResult(list):
         all_offsets: Optional[List[int]] = None
         if res.element_indices and len(res.element_indices.data) > 0:
             all_offsets = list(res.element_indices.data)
+            if (
+                len(all_offsets) != len(all_pks)
+                or len(all_offsets) != len(all_scores)
+                or sum(res.topks) != len(all_offsets)
+            ):
+                raise MilvusException(message="Search element_indices length does not match hits")
 
         data = []
         nq_thres = 0
+        # Only nonempty queries can reuse a payload. Skipped empty queries must
+        # not keep a buffer alive after the other queries have been read.
+        vector_decoders = None
+        if len(res.topks) > 1 and sum(k > 0 for k in res.topks) > 1:
+            vector_decoders = {}
 
         for topk in res.topks:
             start, end = nq_thres, nq_thres + topk
@@ -371,6 +372,7 @@ class SearchResult(list):
                     res.highlight_results,
                     _pk_name,
                     all_offsets,
+                    vector_decoders=vector_decoders if topk else None,
                 )
             )
 
@@ -608,7 +610,7 @@ def extract_struct_field_value(field_data: schema_pb2.FieldData, index: int) -> 
             return field_data.scalars.string_data.data[index]
     elif field_data.type == DataType.JSON:
         if index < len(field_data.scalars.json_data.data):
-            return orjson.loads(field_data.scalars.json_data.data[index])
+            return json.loads(field_data.scalars.json_data.data[index])
     elif field_data.type == DataType.FLOAT_VECTOR:
         dim = field_data.vectors.dim
         start_idx = index * dim

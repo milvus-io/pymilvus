@@ -5,9 +5,11 @@ consumers decide materialization policy and call these helpers for the shared
 type facts: protobuf slot, row width, and validity-mask handling.
 """
 
-from typing import Any, List, Optional
+import json
+from functools import cached_property
+from typing import Any, Iterator, List, Optional, Tuple
 
-import orjson
+import numpy as np
 
 from pymilvus.client import type_info
 from pymilvus.client.types import DataType
@@ -35,14 +37,32 @@ def get_field_data(field_data: Any) -> Any:
     raise MilvusException(msg)
 
 
+def row_validity(field_data: Any) -> Any:
+    if len(field_data.valid_data) > 0:
+        return field_data.valid_data
+    field = field_data.WhichOneof("field")
+    if field in ("scalars", "vectors"):
+        validity = getattr(field_data, field).valid_data
+        if len(validity) > 0:
+            return validity
+    return field_data.valid_data
+
+
 def is_null_cell(field_data: Any, logical_index: int) -> bool:
-    return len(field_data.valid_data) > 0 and field_data.valid_data[logical_index] is False
+    return _is_null(row_validity(field_data), logical_index)
+
+
+def _is_null(validity: Any, logical_index: int) -> bool:
+    if validity and logical_index >= len(validity):
+        raise MilvusException(message=f"Row validity is shorter than row {logical_index}")
+    return bool(validity) and validity[logical_index] is False
 
 
 def physical_index(field_data: Any, logical_index: int) -> int:
-    if len(field_data.valid_data) == 0:
+    validity = row_validity(field_data)
+    if len(validity) == 0:
         return logical_index
-    return sum(1 for valid in field_data.valid_data[:logical_index] if valid)
+    return sum(validity[:logical_index])
 
 
 def dense_vector_width(dtype: DataType, dim: int) -> Optional[int]:
@@ -72,6 +92,30 @@ def decode_array_value(array_cell: Any, index: int) -> Any:
     return data[index]
 
 
+def decode_scalar_array(array_cell: Any) -> List[Any]:
+    """Decode dense scalar output, including each nested Array's own bitmap."""
+    attr = array_cell.WhichOneof("data")
+    if attr is None:
+        if array_cell.valid_data:
+            raise MilvusException(message="Array validity has no typed payload")
+        return []
+    data = getattr(array_cell, attr).data
+    validity = array_cell.valid_data
+    if not validity and attr != "array_data":
+        return list(data)
+    if validity and len(validity) != len(data):
+        raise MilvusException(message="Dense Array payload and validity lengths differ")
+    result = []
+    for index, value in enumerate(data):
+        if validity and not validity[index]:
+            result.append(None)
+        elif attr == "array_data":
+            result.append(decode_scalar_array(value))
+        else:
+            result.append(value)
+    return result
+
+
 def vector_array_length(vector_data: Any, element_type: DataType) -> int:
     """Return the number of vector values stored in one VectorArray row."""
     element_type = _resolve_vector_array_element_type(vector_data, element_type)
@@ -82,9 +126,19 @@ def vector_array_length(vector_data: Any, element_type: DataType) -> int:
 
     width = dense_vector_width(element_type, vector_data.dim)
     if not width:
+        if vector_data.valid_data or _vector_array_payload(vector_data, element_type):
+            raise MilvusException(message="Vector Array has no dimension")
         return 0
     payload = _vector_array_payload(vector_data, element_type)
-    return len(payload) // width
+    if len(payload) % width:
+        raise MilvusException(message="Vector Array payload has an invalid width")
+    physical_length = len(payload) // width
+    validity = vector_data.valid_data
+    if validity:
+        if sum(validity) != physical_length:
+            raise MilvusException(message="Compact Vector Array payload and validity differ")
+        return len(validity)
+    return physical_length
 
 
 def decode_vector_array_value(vector_data: Any, element_type: DataType, index: int) -> Any:
@@ -113,10 +167,11 @@ def decode_array_cell(field_data: Any, logical_index: int) -> Any:
     array_data = field_data.scalars.array_data
     if logical_index >= len(array_data.data):
         return None
-    attr = type_info.get_array_element_attr(array_data.element_type)
-    if attr is None:
+    if array_data.element_type not in (DataType.NONE, DataType.ARRAY) and (
+        type_info.get_array_element_attr(array_data.element_type) is None
+    ):
         raise MilvusException(message=f"Unsupported data type: {array_data.element_type}")
-    return list(getattr(array_data.data[logical_index], attr).data)
+    return decode_scalar_array(array_data.data[logical_index])
 
 
 def decode_vector_array_cell(
@@ -140,10 +195,66 @@ def decode_vector_array_cell(
         return _vector_array_payload(vector_data, element_type)
 
     length = vector_array_length(vector_data, element_type)
-    return [
-        decode_vector_array_value(vector_data, element_type, vector_index)
-        for vector_index in range(length)
-    ]
+    values = []
+    physical = 0
+    validity = vector_data.valid_data
+    width = dense_vector_width(element_type, vector_data.dim)
+    payload = _vector_array_payload(vector_data, element_type)
+    for logical in range(length):
+        if validity and not validity[logical]:
+            values.append(None)
+        else:
+            value = payload[physical * width : (physical + 1) * width]
+            values.append(list(value) if element_type == DataType.FLOAT_VECTOR else value)
+            physical += 1
+    return values
+
+
+def _vector_payload(field_data: Any, dense_vector_data: Any = None) -> Tuple[Any, Optional[int]]:
+    if type_info.is_sparse_vector_type(field_data.type):
+        return field_data.vectors.sparse_float_vector.contents, None
+    width = dense_vector_width(field_data.type, field_data.vectors.dim)
+    data = dense_vector_data if dense_vector_data is not None else get_field_data(field_data)
+    return data, width
+
+
+def _vector_at(data: Any, width: Optional[int], physical: int) -> Any:
+    if width is None:
+        return None if physical >= len(data) else sparse_parse_single_row(data[physical])
+    start = physical * width
+    end = start + width
+    return None if len(data) < end else data[start:end]
+
+
+class VectorFieldDecoder:
+    """Share a lazy vector payload and compact row offsets across queries in one result."""
+
+    def __init__(self, field_data: Any):
+        self._field = field_data
+
+    @cached_property
+    def _payload(self):
+        return _vector_payload(self._field)
+
+    @cached_property
+    def _prefix(self):
+        return np.cumsum(row_validity(self._field))
+
+    def iter_range(self, start: int, end: int) -> Iterator[Any]:
+        """Yield in logical order, preserving earlier hits if a later row is invalid."""
+        validity = row_validity(self._field)
+        physical = None
+        for index in range(start, end):
+            if _is_null(validity, index):
+                yield None
+                continue
+
+            # Empty and all-null queries need neither a payload nor a valid dimension.
+            if physical is None:
+                data, width = self._payload
+                physical = int(self._prefix[start - 1]) if start and validity else start
+            yield _vector_at(data, width, physical)
+            physical += 1
 
 
 def decode_cell(
@@ -163,7 +274,7 @@ def decode_cell(
 
     if field_type == DataType.JSON:
         data = field_data.scalars.json_data.data
-        return None if logical_index >= len(data) else orjson.loads(data[logical_index])
+        return None if logical_index >= len(data) else json.loads(data[logical_index])
 
     if field_type == DataType.ARRAY:
         return decode_array_cell(field_data, logical_index)
@@ -172,32 +283,17 @@ def decode_cell(
         data = get_field_data(field_data)
         return None if logical_index >= len(data) else data[logical_index]
 
-    if type_info.is_dense_vector_type(field_type):
+    if type_info.is_vector_type(field_type):
         physical = (
             physical_index(field_data, logical_index)
             if physical_index_override is None
             else physical_index_override
         )
-        dim = field_data.vectors.dim
-        width = dense_vector_width(field_type, dim)
-        data = dense_vector_data if dense_vector_data is not None else get_field_data(field_data)
-        start = physical * width
-        end = start + width
-        if len(data) < end:
-            return None
-        value = data[start:end]
-        if wrap_byte_vectors and type_info.is_byte_vector_type(field_type):
+        data, width = _vector_payload(field_data, dense_vector_data)
+        value = _vector_at(data, width, physical)
+        if value is not None and wrap_byte_vectors and type_info.is_byte_vector_type(field_type):
             return [value]
         return value
-
-    if type_info.is_sparse_vector_type(field_type):
-        physical = (
-            physical_index(field_data, logical_index)
-            if physical_index_override is None
-            else physical_index_override
-        )
-        contents = field_data.vectors.sparse_float_vector.contents
-        return None if physical >= len(contents) else sparse_parse_single_row(contents[physical])
 
     if field_type == DataType._ARRAY_OF_VECTOR:
         return decode_vector_array_cell(
@@ -214,12 +310,14 @@ def decode_range(field_data: Any, start: int, end: int) -> List[Any]:
     field_type = field_data.type
     if type_info.is_scalar_type(field_type) and field_type != DataType.JSON:
         # Scalar payloads stay aligned with logical rows, including nullable fields.
-        data = list(get_field_data(field_data)[start:end])
-        if len(field_data.valid_data) == 0:
+        payload = get_field_data(field_data)
+        data = list(payload[start:end])
+        validity = row_validity(field_data)
+        if validity and len(validity) != len(payload):
+            raise MilvusException(message="Dense scalar payload and row validity lengths differ")
+        if len(validity) == 0:
             return data
-        return [
-            value if valid else None for value, valid in zip(data, field_data.valid_data[start:end])
-        ]
+        return [value if valid else None for value, valid in zip(data, validity[start:end])]
 
     return [decode_cell(field_data, index) for index in range(start, end)]
 

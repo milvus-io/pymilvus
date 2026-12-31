@@ -271,6 +271,11 @@ class MilvusServiceStub(object):
                 request_serializer=milvus__pb2.UpsertRequest.SerializeToString,
                 response_deserializer=milvus__pb2.MutationResult.FromString,
                 _registered_method=True)
+        self.Update = channel.unary_unary(
+                '/milvus.proto.milvus.MilvusService/Update',
+                request_serializer=milvus__pb2.UpdateRequest.SerializeToString,
+                response_deserializer=milvus__pb2.MutationResult.FromString,
+                _registered_method=True)
         self.Search = channel.unary_unary(
                 '/milvus.proto.milvus.MilvusService/Search',
                 request_serializer=milvus__pb2.SearchRequest.SerializeToString,
@@ -641,6 +646,31 @@ class MilvusServiceStub(object):
                 request_serializer=milvus__pb2.ListRowPoliciesRequest.SerializeToString,
                 response_deserializer=milvus__pb2.ListRowPoliciesResponse.FromString,
                 _registered_method=True)
+        self.UpdateRowPolicy = channel.unary_unary(
+                '/milvus.proto.milvus.MilvusService/UpdateRowPolicy',
+                request_serializer=milvus__pb2.UpdateRowPolicyRequest.SerializeToString,
+                response_deserializer=common__pb2.Status.FromString,
+                _registered_method=True)
+        self.SetRLSPrincipalTags = channel.unary_unary(
+                '/milvus.proto.milvus.MilvusService/SetRLSPrincipalTags',
+                request_serializer=milvus__pb2.SetRLSPrincipalTagsRequest.SerializeToString,
+                response_deserializer=common__pb2.Status.FromString,
+                _registered_method=True)
+        self.GetRLSPrincipalTags = channel.unary_unary(
+                '/milvus.proto.milvus.MilvusService/GetRLSPrincipalTags',
+                request_serializer=milvus__pb2.GetRLSPrincipalTagsRequest.SerializeToString,
+                response_deserializer=milvus__pb2.GetRLSPrincipalTagsResponse.FromString,
+                _registered_method=True)
+        self.ListRLSPrincipals = channel.unary_unary(
+                '/milvus.proto.milvus.MilvusService/ListRLSPrincipals',
+                request_serializer=milvus__pb2.ListRLSPrincipalsRequest.SerializeToString,
+                response_deserializer=milvus__pb2.ListRLSPrincipalsResponse.FromString,
+                _registered_method=True)
+        self.DeleteRLSPrincipalTags = channel.unary_unary(
+                '/milvus.proto.milvus.MilvusService/DeleteRLSPrincipalTags',
+                request_serializer=milvus__pb2.DeleteRLSPrincipalTagsRequest.SerializeToString,
+                response_deserializer=common__pb2.Status.FromString,
+                _registered_method=True)
         self.UpdateReplicateConfiguration = channel.unary_unary(
                 '/milvus.proto.milvus.MilvusService/UpdateReplicateConfiguration',
                 request_serializer=milvus__pb2.UpdateReplicateConfigurationRequest.SerializeToString,
@@ -706,6 +736,11 @@ class MilvusServiceStub(object):
                 request_serializer=milvus__pb2.ExportSnapshotRequest.SerializeToString,
                 response_deserializer=milvus__pb2.ExportSnapshotResponse.FromString,
                 _registered_method=True)
+        self.GetExportSnapshotState = channel.unary_unary(
+                '/milvus.proto.milvus.MilvusService/GetExportSnapshotState',
+                request_serializer=milvus__pb2.GetExportSnapshotStateRequest.SerializeToString,
+                response_deserializer=milvus__pb2.GetExportSnapshotStateResponse.FromString,
+                _registered_method=True)
         self.GetRestoreSnapshotState = channel.unary_unary(
                 '/milvus.proto.milvus.MilvusService/GetRestoreSnapshotState',
                 request_serializer=milvus__pb2.GetRestoreSnapshotStateRequest.SerializeToString,
@@ -750,6 +785,21 @@ class MilvusServiceStub(object):
                 '/milvus.proto.milvus.MilvusService/ListRefreshExternalCollectionJobs',
                 request_serializer=milvus__pb2.ListRefreshExternalCollectionJobsRequest.SerializeToString,
                 response_deserializer=milvus__pb2.ListRefreshExternalCollectionJobsResponse.FromString,
+                _registered_method=True)
+        self.ListRunningRequests = channel.unary_unary(
+                '/milvus.proto.milvus.MilvusService/ListRunningRequests',
+                request_serializer=milvus__pb2.ListRunningRequestsRequest.SerializeToString,
+                response_deserializer=milvus__pb2.ListRunningRequestsResponse.FromString,
+                _registered_method=True)
+        self.CancelRequests = channel.unary_unary(
+                '/milvus.proto.milvus.MilvusService/CancelRequests',
+                request_serializer=milvus__pb2.CancelRequestsRequest.SerializeToString,
+                response_deserializer=milvus__pb2.CancelRequestsResponse.FromString,
+                _registered_method=True)
+        self.ExecuteDQL = channel.unary_unary(
+                '/milvus.proto.milvus.MilvusService/ExecuteDQL',
+                request_serializer=milvus__pb2.ExecuteDQLRequest.SerializeToString,
+                response_deserializer=milvus__pb2.ExecuteDQLResponse.FromString,
                 _registered_method=True)
 
 
@@ -1035,6 +1085,12 @@ class MilvusServiceServicer(object):
         raise NotImplementedError('Method not implemented!')
 
     def Upsert(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def Update(self, request, context):
         """Missing associated documentation comment in .proto file."""
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')
@@ -1449,7 +1505,7 @@ class MilvusServiceServicer(object):
         raise NotImplementedError('Method not implemented!')
 
     def AddUserTags(self, request, context):
-        """Row Level Security (RLS) APIs
+        """Row-Level Security (RLS) APIs
         """
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')
@@ -1486,6 +1542,36 @@ class MilvusServiceServicer(object):
         raise NotImplementedError('Method not implemented!')
 
     def ListRowPolicies(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def UpdateRowPolicy(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def SetRLSPrincipalTags(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def GetRLSPrincipalTags(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def ListRLSPrincipals(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def DeleteRLSPrincipalTags(self, request, context):
         """Missing associated documentation comment in .proto file."""
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')
@@ -1604,6 +1690,12 @@ class MilvusServiceServicer(object):
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
 
+    def GetExportSnapshotState(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
     def GetRestoreSnapshotState(self, request, context):
         """Missing associated documentation comment in .proto file."""
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
@@ -1655,6 +1747,26 @@ class MilvusServiceServicer(object):
 
     def ListRefreshExternalCollectionJobs(self, request, context):
         """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def ListRunningRequests(self, request, context):
+        """Running request APIs
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def CancelRequests(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def ExecuteDQL(self, request, context):
+        """Execute one or more read-only DQL operations in a single RPC.
+        """
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
@@ -1895,6 +2007,11 @@ def add_MilvusServiceServicer_to_server(servicer, server):
             'Upsert': grpc.unary_unary_rpc_method_handler(
                     servicer.Upsert,
                     request_deserializer=milvus__pb2.UpsertRequest.FromString,
+                    response_serializer=milvus__pb2.MutationResult.SerializeToString,
+            ),
+            'Update': grpc.unary_unary_rpc_method_handler(
+                    servicer.Update,
+                    request_deserializer=milvus__pb2.UpdateRequest.FromString,
                     response_serializer=milvus__pb2.MutationResult.SerializeToString,
             ),
             'Search': grpc.unary_unary_rpc_method_handler(
@@ -2267,6 +2384,31 @@ def add_MilvusServiceServicer_to_server(servicer, server):
                     request_deserializer=milvus__pb2.ListRowPoliciesRequest.FromString,
                     response_serializer=milvus__pb2.ListRowPoliciesResponse.SerializeToString,
             ),
+            'UpdateRowPolicy': grpc.unary_unary_rpc_method_handler(
+                    servicer.UpdateRowPolicy,
+                    request_deserializer=milvus__pb2.UpdateRowPolicyRequest.FromString,
+                    response_serializer=common__pb2.Status.SerializeToString,
+            ),
+            'SetRLSPrincipalTags': grpc.unary_unary_rpc_method_handler(
+                    servicer.SetRLSPrincipalTags,
+                    request_deserializer=milvus__pb2.SetRLSPrincipalTagsRequest.FromString,
+                    response_serializer=common__pb2.Status.SerializeToString,
+            ),
+            'GetRLSPrincipalTags': grpc.unary_unary_rpc_method_handler(
+                    servicer.GetRLSPrincipalTags,
+                    request_deserializer=milvus__pb2.GetRLSPrincipalTagsRequest.FromString,
+                    response_serializer=milvus__pb2.GetRLSPrincipalTagsResponse.SerializeToString,
+            ),
+            'ListRLSPrincipals': grpc.unary_unary_rpc_method_handler(
+                    servicer.ListRLSPrincipals,
+                    request_deserializer=milvus__pb2.ListRLSPrincipalsRequest.FromString,
+                    response_serializer=milvus__pb2.ListRLSPrincipalsResponse.SerializeToString,
+            ),
+            'DeleteRLSPrincipalTags': grpc.unary_unary_rpc_method_handler(
+                    servicer.DeleteRLSPrincipalTags,
+                    request_deserializer=milvus__pb2.DeleteRLSPrincipalTagsRequest.FromString,
+                    response_serializer=common__pb2.Status.SerializeToString,
+            ),
             'UpdateReplicateConfiguration': grpc.unary_unary_rpc_method_handler(
                     servicer.UpdateReplicateConfiguration,
                     request_deserializer=milvus__pb2.UpdateReplicateConfigurationRequest.FromString,
@@ -2332,6 +2474,11 @@ def add_MilvusServiceServicer_to_server(servicer, server):
                     request_deserializer=milvus__pb2.ExportSnapshotRequest.FromString,
                     response_serializer=milvus__pb2.ExportSnapshotResponse.SerializeToString,
             ),
+            'GetExportSnapshotState': grpc.unary_unary_rpc_method_handler(
+                    servicer.GetExportSnapshotState,
+                    request_deserializer=milvus__pb2.GetExportSnapshotStateRequest.FromString,
+                    response_serializer=milvus__pb2.GetExportSnapshotStateResponse.SerializeToString,
+            ),
             'GetRestoreSnapshotState': grpc.unary_unary_rpc_method_handler(
                     servicer.GetRestoreSnapshotState,
                     request_deserializer=milvus__pb2.GetRestoreSnapshotStateRequest.FromString,
@@ -2376,6 +2523,21 @@ def add_MilvusServiceServicer_to_server(servicer, server):
                     servicer.ListRefreshExternalCollectionJobs,
                     request_deserializer=milvus__pb2.ListRefreshExternalCollectionJobsRequest.FromString,
                     response_serializer=milvus__pb2.ListRefreshExternalCollectionJobsResponse.SerializeToString,
+            ),
+            'ListRunningRequests': grpc.unary_unary_rpc_method_handler(
+                    servicer.ListRunningRequests,
+                    request_deserializer=milvus__pb2.ListRunningRequestsRequest.FromString,
+                    response_serializer=milvus__pb2.ListRunningRequestsResponse.SerializeToString,
+            ),
+            'CancelRequests': grpc.unary_unary_rpc_method_handler(
+                    servicer.CancelRequests,
+                    request_deserializer=milvus__pb2.CancelRequestsRequest.FromString,
+                    response_serializer=milvus__pb2.CancelRequestsResponse.SerializeToString,
+            ),
+            'ExecuteDQL': grpc.unary_unary_rpc_method_handler(
+                    servicer.ExecuteDQL,
+                    request_deserializer=milvus__pb2.ExecuteDQLRequest.FromString,
+                    response_serializer=milvus__pb2.ExecuteDQLResponse.SerializeToString,
             ),
     }
     generic_handler = grpc.method_handlers_generic_handler(
@@ -3646,6 +3808,33 @@ class MilvusService(object):
             target,
             '/milvus.proto.milvus.MilvusService/Upsert',
             milvus__pb2.UpsertRequest.SerializeToString,
+            milvus__pb2.MutationResult.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def Update(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/milvus.proto.milvus.MilvusService/Update',
+            milvus__pb2.UpdateRequest.SerializeToString,
             milvus__pb2.MutationResult.FromString,
             options,
             channel_credentials,
@@ -5656,6 +5845,141 @@ class MilvusService(object):
             _registered_method=True)
 
     @staticmethod
+    def UpdateRowPolicy(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/milvus.proto.milvus.MilvusService/UpdateRowPolicy',
+            milvus__pb2.UpdateRowPolicyRequest.SerializeToString,
+            common__pb2.Status.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def SetRLSPrincipalTags(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/milvus.proto.milvus.MilvusService/SetRLSPrincipalTags',
+            milvus__pb2.SetRLSPrincipalTagsRequest.SerializeToString,
+            common__pb2.Status.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def GetRLSPrincipalTags(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/milvus.proto.milvus.MilvusService/GetRLSPrincipalTags',
+            milvus__pb2.GetRLSPrincipalTagsRequest.SerializeToString,
+            milvus__pb2.GetRLSPrincipalTagsResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def ListRLSPrincipals(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/milvus.proto.milvus.MilvusService/ListRLSPrincipals',
+            milvus__pb2.ListRLSPrincipalsRequest.SerializeToString,
+            milvus__pb2.ListRLSPrincipalsResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def DeleteRLSPrincipalTags(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/milvus.proto.milvus.MilvusService/DeleteRLSPrincipalTags',
+            milvus__pb2.DeleteRLSPrincipalTagsRequest.SerializeToString,
+            common__pb2.Status.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
     def UpdateReplicateConfiguration(request,
             target,
             options=(),
@@ -6007,6 +6331,33 @@ class MilvusService(object):
             _registered_method=True)
 
     @staticmethod
+    def GetExportSnapshotState(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/milvus.proto.milvus.MilvusService/GetExportSnapshotState',
+            milvus__pb2.GetExportSnapshotStateRequest.SerializeToString,
+            milvus__pb2.GetExportSnapshotStateResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
     def GetRestoreSnapshotState(request,
             target,
             options=(),
@@ -6239,6 +6590,87 @@ class MilvusService(object):
             '/milvus.proto.milvus.MilvusService/ListRefreshExternalCollectionJobs',
             milvus__pb2.ListRefreshExternalCollectionJobsRequest.SerializeToString,
             milvus__pb2.ListRefreshExternalCollectionJobsResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def ListRunningRequests(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/milvus.proto.milvus.MilvusService/ListRunningRequests',
+            milvus__pb2.ListRunningRequestsRequest.SerializeToString,
+            milvus__pb2.ListRunningRequestsResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def CancelRequests(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/milvus.proto.milvus.MilvusService/CancelRequests',
+            milvus__pb2.CancelRequestsRequest.SerializeToString,
+            milvus__pb2.CancelRequestsResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def ExecuteDQL(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/milvus.proto.milvus.MilvusService/ExecuteDQL',
+            milvus__pb2.ExecuteDQLRequest.SerializeToString,
+            milvus__pb2.ExecuteDQLResponse.FromString,
             options,
             channel_credentials,
             insecure,

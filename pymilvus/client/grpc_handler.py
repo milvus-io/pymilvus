@@ -1,18 +1,31 @@
 import base64
+import json
 import logging
 import socket
 import threading
 import time
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Tuple, Union
+from typing import (
+    Any,
+    Callable,
+    Dict,
+    Iterable,
+    List,
+    Mapping,
+    Optional,
+    Sequence,
+    Tuple,
+    TypeVar,
+    Union,
+)
 from urllib import parse
 
 import grpc
-import orjson
 from grpc._cython import cygrpc
 
 from pymilvus.client.call_context import CallContext, _api_level_md
 from pymilvus.decorators import (
+    error_handler,
     ignore_unimplemented,
     retry_on_rpc_failure,
     retry_on_schema_mismatch,
@@ -54,12 +67,27 @@ from .check import (
     is_legal_port,
 )
 from .constants import ITERATOR_SESSION_TS_FIELD
+from .dql import (
+    DQLRequest,
+    DQLResult,
+    prepare_execute_dql_batch,
+    unpack_execute_dql_response,
+)
 from .embedding_list import EmbeddingList
+from .index_utils import extract_created_index_name, resolve_index_state
 from .prepare import Prepare
+from .search_request import (
+    SearchRequest,
+    flatten_embedding_list,
+    needs_search_schema,
+    prepare_search_request,
+    warn_search_aggregation_limit,
+)
 from .search_result import SearchResult
 from .types import (
     AnalyzeResult,
     BulkInsertState,
+    CancelRequestsResult,
     CompactionPlans,
     CompactionState,
     DatabaseInfo,
@@ -68,8 +96,8 @@ from .types import (
     Group,
     HybridExtraList,
     IndexState,
+    ListRunningRequestsResult,
     LoadState,
-    Plan,
     PrivilegeGroupInfo,
     RefreshExternalCollectionJobInfo,
     Replica,
@@ -78,12 +106,17 @@ from .types import (
     ResourceGroupInfo,
     RestoreSnapshotJobInfo,
     RoleInfo,
+    SegmentState,
     Shard,
     SnapshotInfo,
     State,
     Status,
     UserInfo,
     get_extra_info,
+    log_unanswered_request_nodes,
+    parse_cancel_requests_result,
+    parse_compaction_plans,
+    parse_list_running_requests_result,
     parse_refresh_job_info,
 )
 from .utils import (
@@ -97,7 +130,19 @@ from .utils import (
     replicate_checkpoint_to_dict,
 )
 
+T = TypeVar("T")
 logger = logging.getLogger(__name__)
+
+
+def _row_policy_to_dict(policy: milvus_types.RowPolicy) -> Dict:
+    return {
+        "policy_name": policy.policy_name,
+        "policy_type": milvus_types.RowPolicyType.Name(policy.policy_type),
+        "actions": [milvus_types.RowPolicyAction.Name(action) for action in policy.actions],
+        "using_expr": policy.using_expr,
+        "check_expr": policy.check_expr,
+        "description": policy.description,
+    }
 
 
 class ReconnectHandler:
@@ -548,6 +593,11 @@ class GrpcHandler:
         **kwargs,
     ):
         check_pass_param(collection_name=collection_name, timeout=timeout)
+        is_sub_field = "[" in field_schema.name or "]" in field_schema.name
+        if is_sub_field:
+            if any(kwargs.get(key) for key in ("index_name", "index_extra_params", "func")):
+                raise ParamError(message="Struct sub-field add cannot bind a function or index")
+            field_schema = Prepare.prepare_collection_field(field_schema)
         request = Prepare.alter_collection_schema_request(
             collection_name=collection_name,
             field_schema=field_schema,
@@ -557,12 +607,14 @@ class GrpcHandler:
             response = self._stub.AlterCollectionSchema(
                 request, timeout=timeout, metadata=_api_level_md(context)
             )
-            if is_external_collection_schema_alter_unsupported(response.alter_status):
+            if not is_sub_field and is_external_collection_schema_alter_unsupported(
+                response.alter_status
+            ):
                 fallback_to_legacy = True
             else:
                 check_status(response.alter_status)
         except grpc.RpcError as e:
-            if e.code() != grpc.StatusCode.UNIMPLEMENTED:
+            if is_sub_field or e.code() != grpc.StatusCode.UNIMPLEMENTED:
                 raise
             fallback_to_legacy = True
 
@@ -707,6 +759,8 @@ class GrpcHandler:
         **kwargs,
     ):
         check_pass_param(collection_name=collection_name, timeout=timeout)
+        if field_schema is not None:
+            field_schema = Prepare.prepare_collection_field(field_schema)
         request = Prepare.alter_collection_schema_request(
             collection_name=collection_name,
             field_schema=field_schema,
@@ -1014,6 +1068,7 @@ class GrpcHandler:
             enable_dynamic=enable_dynamic,
             schema_timestamp=schema_timestamp,
             namespace=namespace,
+            **Prepare._rls_context(kwargs),
         )
 
     def _get_schema(
@@ -1064,6 +1119,12 @@ class GrpcHandler:
         param = kwargs.get("insert_param")
         if param and not isinstance(param, milvus_types.InsertRequest):
             raise ParamError(message="The value of key 'insert_param' is invalid")
+        if param and (rls_context := Prepare._rls_context(kwargs)):
+            request = type(param)()
+            request.CopyFrom(param)
+            param = request
+            for key, value in rls_context.items():
+                setattr(param, key, value)
         if not isinstance(entities, list):
             raise ParamError(message="'entities' must be a list, please provide valid entity data.")
 
@@ -1078,7 +1139,13 @@ class GrpcHandler:
         return (
             param
             if param
-            else Prepare.batch_insert_param(collection_name, entities, partition_name, fields_info)
+            else Prepare.batch_insert_param(
+                collection_name,
+                entities,
+                partition_name,
+                fields_info,
+                **Prepare._rls_context(kwargs),
+            )
         )
 
     @retry_on_rpc_failure()
@@ -1187,6 +1254,12 @@ class GrpcHandler:
         param = kwargs.get("upsert_param")
         if param and not isinstance(param, milvus_types.UpsertRequest):
             raise ParamError(message="The value of key 'upsert_param' is invalid")
+        if param and (rls_context := Prepare._rls_context(kwargs)):
+            request = type(param)()
+            request.CopyFrom(param)
+            param = request
+            for key, value in rls_context.items():
+                setattr(param, key, value)
         if not isinstance(entities, list):
             raise ParamError(message="'entities' must be a list, please provide valid entity data.")
 
@@ -1212,6 +1285,7 @@ class GrpcHandler:
                 fields_info,
                 partial_update=partial_update,
                 field_ops=field_ops,
+                **Prepare._rls_context(kwargs),
             )
         )
 
@@ -1293,6 +1367,8 @@ class GrpcHandler:
             schema_timestamp=schema_timestamp,
             partial_update=partial_update,
             field_ops=field_ops,
+            write_condition=kwargs.get("write_condition"),
+            **Prepare._rls_context(kwargs),
         )
 
     @retry_on_rpc_failure()
@@ -1388,6 +1464,83 @@ class GrpcHandler:
             raise
 
     @retry_on_rpc_failure()
+    def _send_execute_dql_rpc(
+        self,
+        request: milvus_types.ExecuteDQLRequest,
+        context: Optional[CallContext] = None,
+        **kwargs,
+    ) -> milvus_types.ExecuteDQLResponse:
+        response = self._stub.ExecuteDQL(
+            request,
+            metadata=_api_level_md(context),
+        )
+        if response is not None:
+            check_status(response.status)
+        return response
+
+    @error_handler(func_name="execute_dql")
+    def execute_dql(
+        self,
+        reqs: Sequence[DQLRequest[T]],
+        *,
+        max_concurrency: int = 0,
+        timeout: Optional[float] = None,
+        context: Optional[CallContext] = None,
+        **kwargs,
+    ) -> List[DQLResult[T]]:
+        batch = prepare_execute_dql_batch(
+            reqs,
+            max_concurrency=max_concurrency,
+            timeout=timeout,
+            context=context,
+            batch_kwargs=kwargs,
+        )
+
+        local_schemas: Dict[Tuple[str, str], dict] = {}
+        for schema_key, item_context in batch.schema_targets.items():
+            local_schemas[schema_key], _ = self._get_schema(
+                schema_key[1],
+                timeout=None,
+                context=item_context,
+                **kwargs,
+            )
+
+        request = batch.to_proto(local_schemas, self.server_address, kwargs)
+        response = self._send_execute_dql_rpc(request, context=context, **kwargs)
+        return unpack_execute_dql_response(response, batch.reqs)
+
+    @retry_on_rpc_failure()
+    def search_with_request(
+        self,
+        request: SearchRequest,
+        *,
+        timeout: Optional[float] = None,
+        context: Optional[CallContext] = None,
+        **kwargs,
+    ) -> SearchResult:
+        item_context, needs_schema = prepare_search_request(
+            request, timeout=timeout, context=context, call_kwargs=kwargs
+        )
+        schema = None
+        if needs_schema:
+            schema, _ = self._get_schema(
+                request.collection_name, timeout=timeout, context=item_context, **kwargs
+            )
+        proto = request._to_proto(
+            schema=schema,
+            server_address=self.server_address,
+            context=item_context,
+            call_kwargs=kwargs,
+        )
+        return self._execute_search(
+            proto,
+            timeout=timeout,
+            context=item_context,
+            round_decimal=request.round_decimal,
+            **kwargs,
+        )
+
+    @retry_on_rpc_failure()
     def search(
         self,
         collection_name: str,
@@ -1410,12 +1563,7 @@ class GrpcHandler:
         if isinstance(ids, (int, str)):
             ids = [ids]
         check_id_and_data(ids, data)
-        if kwargs.get("search_aggregation") is not None:
-            logger.warning(
-                "search_aggregation is set; search limit=%s is ignored and bucket count comes from SearchAggregation.size",
-                limit,
-            )
-
+        warn_search_aggregation_limit(kwargs.get("search_aggregation"), limit)
         check_pass_param(
             limit=limit,
             round_decimal=round_decimal,
@@ -1425,17 +1573,12 @@ class GrpcHandler:
             guarantee_timestamp=kwargs.get("guarantee_timestamp"),
             timeout=timeout,
         )
-
+        data = flatten_embedding_list(data, kwargs)
         use_default_consistency = ts_utils.construct_guarantee_ts(
             collection_name, kwargs, self.server_address, (context.get_db_name() if context else "")
         )
 
-        if (
-            not kwargs.get("schema")
-            and data is not None
-            and len(data) > 0
-            and isinstance(data[0], bytes)
-        ):
+        if needs_search_schema(data, anns_field, kwargs.get("schema")):
             schema_dict, _ = self._get_schema(
                 collection_name, timeout=timeout, context=context, **kwargs
             )
@@ -1467,7 +1610,7 @@ class GrpcHandler:
         self,
         collection_name: str,
         reqs: List[AnnSearchRequest],
-        rerank: Union[BaseRanker, Function],
+        rerank: Optional[Union[BaseRanker, Function]],
         limit: int,
         partition_names: Optional[List[str]] = None,
         output_fields: Optional[List[str]] = None,
@@ -1476,7 +1619,7 @@ class GrpcHandler:
         context: Optional[CallContext] = None,
         **kwargs,
     ):
-        Prepare.check_no_hybrid_function_chains(kwargs.get("function_chains"))
+        function_chains = kwargs.pop("function_chains", None)
 
         check_pass_param(
             limit=limit,
@@ -1505,6 +1648,7 @@ class GrpcHandler:
             # Convert EmbeddingList to flat array if present in the request data
             data = req.data
             req_kwargs = dict(kwargs)
+            req_kwargs.pop("function_chains", None)
             if isinstance(data, list) and data and isinstance(data[0], EmbeddingList):
                 data = [emb_list.to_flat_array() for emb_list in data]
                 req_kwargs["is_embedding_list"] = True
@@ -1522,6 +1666,7 @@ class GrpcHandler:
                 partition_names=partition_names,
                 round_decimal=round_decimal,
                 expr_params=req.expr_params,
+                function_chains=req.function_chains,
                 use_default_consistency=use_default_consistency,
                 **req_kwargs,
             )
@@ -1536,6 +1681,7 @@ class GrpcHandler:
             output_fields,
             round_decimal,
             use_default_consistency=use_default_consistency,
+            function_chains=function_chains,
             **kwargs,
         )
         return self._execute_hybrid_search(
@@ -1669,11 +1815,16 @@ class GrpcHandler:
 
         if _async:
 
-            def _check():
+            def _check(status: Status):
                 if kwargs.get("sync", True):
+                    # Use server-resolved index_name from Status.extra_info when available.
+                    # Do NOT hardcode server default index naming rules in the SDK; older
+                    # servers without extra_info["index_name"] fall back to waiting for all
+                    # matching indexes on field_name.
+                    resolved_index_name = index_name or extract_created_index_name(status)
                     index_success, fail_reason = self.wait_for_creating_index(
                         collection_name=collection_name,
-                        index_name=index_name,
+                        index_name=resolved_index_name,
                         timeout=timeout,
                         field_name=field_name,
                         context=context,
@@ -1682,8 +1833,7 @@ class GrpcHandler:
                     if not index_success:
                         raise MilvusException(message=fail_reason)
 
-            index_future = CreateIndexFuture(future)
-            index_future.add_callback(_check)
+            index_future = CreateIndexFuture(future, done_callback=_check)
             user_cb = kwargs.get("_callback")
             if user_cb:
                 index_future.add_callback(user_cb)
@@ -1692,10 +1842,15 @@ class GrpcHandler:
         status = future.result()
         check_status(status)
 
+        # Use server-resolved index_name from Status.extra_info when available.
+        # Do NOT hardcode server default index naming rules in the SDK; older
+        # servers without extra_info["index_name"] fall back to waiting for all
+        # matching indexes on field_name.
+        resolved_index_name = index_name or extract_created_index_name(status)
         if kwargs.get("sync", True):
             index_success, fail_reason = self.wait_for_creating_index(
                 collection_name=collection_name,
-                index_name=index_name,
+                index_name=resolved_index_name,
                 timeout=timeout,
                 field_name=field_name,
                 context=context,
@@ -1704,7 +1859,11 @@ class GrpcHandler:
             if not index_success:
                 raise MilvusException(message=fail_reason)
 
-        return Status(status.code, status.reason)
+        return Status(
+            status.code,
+            status.reason,
+            extra_info=getattr(status, "extra_info", None),
+        )
 
     @retry_on_rpc_failure()
     def alter_index_properties(
@@ -1787,7 +1946,7 @@ class GrpcHandler:
             info_dict["field_name"] = response.index_descriptions[0].field_name
             info_dict["index_name"] = response.index_descriptions[0].index_name
             if info_dict.get("params"):
-                info_dict["params"] = orjson.loads(info_dict["params"])
+                info_dict["params"] = json.loads(info_dict["params"])
             info_dict["total_rows"] = response.index_descriptions[0].total_rows
             info_dict["indexed_rows"] = response.index_descriptions[0].indexed_rows
             info_dict["pending_index_rows"] = response.index_descriptions[0].pending_index_rows
@@ -1831,24 +1990,24 @@ class GrpcHandler:
         context: Optional[CallContext] = None,
         **kwargs,
     ):
-        request = Prepare.describe_index_request(collection_name, index_name, timestamp)
+        field_name = kwargs.pop("field_name", "")
+        request = Prepare.describe_index_request(
+            collection_name,
+            index_name,
+            timestamp,
+            field_name=field_name if not index_name else "",
+        )
         response = self._stub.DescribeIndex(
             request, timeout=timeout, metadata=_api_level_md(context)
         )
         status = response.status
         check_status(status)
 
-        if len(response.index_descriptions) == 1:
-            index_desc = response.index_descriptions[0]
-            return index_desc.state, index_desc.index_state_fail_reason
-        # just for create_index.
-        field_name = kwargs.pop("field_name", "")
-        if field_name != "":
-            for index_desc in response.index_descriptions:
-                if index_desc.field_name == field_name:
-                    return index_desc.state, index_desc.index_state_fail_reason
-
-        raise AmbiguousIndexName(message=ExceptionsMessage.AmbiguousIndexName)
+        return resolve_index_state(
+            response.index_descriptions,
+            index_name=index_name,
+            field_name=field_name,
+        )
 
     @retry_on_rpc_failure()
     def wait_for_creating_index(
@@ -1859,6 +2018,10 @@ class GrpcHandler:
         context: Optional[CallContext] = None,
         **kwargs,
     ):
+        """Poll index build state until completion, failure, or ``timeout`` seconds.
+
+        Supports both ``int`` and ``float`` values for ``timeout``.
+        """
         timestamp = self.alloc_timestamp(context=context)
         start = time.time()
         while True:
@@ -1876,7 +2039,12 @@ class GrpcHandler:
             if state == IndexState.Failed:
                 return False, fail_reason
             end = time.time()
-            if isinstance(timeout, int) and end - start > timeout:
+            if (
+                timeout is not None
+                and not isinstance(timeout, bool)
+                and isinstance(timeout, (int, float))
+                and end - start > timeout
+            ):
                 msg = (
                     f"collection {collection_name} create index {index_name} timeout in {timeout}s"
                 )
@@ -2224,9 +2392,10 @@ class GrpcHandler:
         collection_name: str,
         timeout: Optional[float] = None,
         context: Optional[CallContext] = None,
+        states: Optional[Sequence[SegmentState]] = None,
         **kwargs,
     ) -> List[milvus_types.PersistentSegmentInfo]:
-        req = Prepare.get_persistent_segment_info_request(collection_name)
+        req = Prepare.get_persistent_segment_info_request(collection_name, states=states)
         response = self._stub.GetPersistentSegmentInfo(
             req, timeout=timeout, metadata=_api_level_md(context)
         )
@@ -2532,11 +2701,22 @@ class GrpcHandler:
         )
         check_status(response.status)
 
-        cp = CompactionPlans(compaction_id, response.state)
+        return parse_compaction_plans(response, compaction_id=compaction_id)
 
-        cp.plans = [Plan(m.sources, m.target) for m in response.mergeInfos]
-
-        return cp
+    @retry_on_rpc_failure()
+    def get_compaction_tasks(
+        self,
+        collection_name: str,
+        timeout: Optional[float] = None,
+        context: Optional[CallContext] = None,
+        **kwargs,
+    ) -> CompactionPlans:
+        req = Prepare.get_compaction_tasks(collection_name)
+        response = self._stub.GetCompactionStateWithPlans(
+            req, timeout=timeout, metadata=_api_level_md(context)
+        )
+        check_status(response.status)
+        return parse_compaction_plans(response, collection_name=collection_name)
 
     @retry_on_rpc_failure()
     def get_replicas(
@@ -2723,6 +2903,191 @@ class GrpcHandler:
         resp = self._stub.ListCredUsers(req, timeout=timeout, metadata=_api_level_md(context))
         check_status(resp.status)
         return resp.usernames
+
+    @retry_on_rpc_failure()
+    def create_row_policy(
+        self,
+        db_name: str,
+        collection_name: str,
+        policy_name: str,
+        policy_type: Union[str, int],
+        actions: Union[str, int, List[Union[str, int]]],
+        using_expr: str = "",
+        check_expr: str = "",
+        description: str = "",
+        timeout: Optional[float] = None,
+        context: Optional[CallContext] = None,
+        **kwargs,
+    ):
+        req = Prepare.create_row_policy_request(
+            db_name,
+            collection_name,
+            policy_name,
+            policy_type,
+            actions,
+            using_expr,
+            check_expr,
+            description,
+        )
+        resp = self._stub.CreateRowPolicy(
+            req,
+            wait_for_ready=True,
+            timeout=timeout,
+            metadata=_api_level_md(context),
+        )
+        check_status(resp)
+
+    @retry_on_rpc_failure()
+    def update_row_policy(
+        self,
+        db_name: str,
+        collection_name: str,
+        policy_name: str,
+        policy_type: Union[str, int],
+        actions: Union[str, int, List[Union[str, int]]],
+        using_expr: str = "",
+        check_expr: str = "",
+        description: str = "",
+        timeout: Optional[float] = None,
+        context: Optional[CallContext] = None,
+        **kwargs,
+    ):
+        req = Prepare.update_row_policy_request(
+            db_name,
+            collection_name,
+            policy_name,
+            policy_type,
+            actions,
+            using_expr,
+            check_expr,
+            description,
+        )
+        resp = self._stub.UpdateRowPolicy(
+            req,
+            wait_for_ready=True,
+            timeout=timeout,
+            metadata=_api_level_md(context),
+        )
+        check_status(resp)
+
+    @retry_on_rpc_failure()
+    def drop_row_policy(
+        self,
+        db_name: str,
+        collection_name: str,
+        policy_name: str,
+        timeout: Optional[float] = None,
+        context: Optional[CallContext] = None,
+        **kwargs,
+    ):
+        req = Prepare.drop_row_policy_request(db_name, collection_name, policy_name)
+        resp = self._stub.DropRowPolicy(
+            req,
+            wait_for_ready=True,
+            timeout=timeout,
+            metadata=_api_level_md(context),
+        )
+        check_status(resp)
+
+    @retry_on_rpc_failure()
+    def list_row_policies(
+        self,
+        db_name: str,
+        collection_name: str,
+        timeout: Optional[float] = None,
+        context: Optional[CallContext] = None,
+        **kwargs,
+    ) -> List[Dict]:
+        req = Prepare.list_row_policies_request(db_name, collection_name)
+        resp = self._stub.ListRowPolicies(
+            req,
+            wait_for_ready=True,
+            timeout=timeout,
+            metadata=_api_level_md(context),
+        )
+        check_status(resp.status)
+        return [_row_policy_to_dict(policy) for policy in resp.policies]
+
+    @retry_on_rpc_failure()
+    def set_rls_principal_tags(
+        self,
+        db_name: str,
+        collection_name: str,
+        principal_name: str,
+        tags: Mapping[str, Any],
+        timeout: Optional[float] = None,
+        context: Optional[CallContext] = None,
+        **kwargs,
+    ):
+        req = Prepare.set_rls_principal_tags_request(db_name, collection_name, principal_name, tags)
+        resp = self._stub.SetRLSPrincipalTags(
+            req,
+            wait_for_ready=True,
+            timeout=timeout,
+            metadata=_api_level_md(context),
+        )
+        check_status(resp)
+
+    @retry_on_rpc_failure()
+    def get_rls_principal_tags(
+        self,
+        db_name: str,
+        collection_name: str,
+        principal_name: str,
+        timeout: Optional[float] = None,
+        context: Optional[CallContext] = None,
+        **kwargs,
+    ) -> Dict[str, Any]:
+        req = Prepare.get_rls_principal_tags_request(db_name, collection_name, principal_name)
+        resp = self._stub.GetRLSPrincipalTags(
+            req,
+            wait_for_ready=True,
+            timeout=timeout,
+            metadata=_api_level_md(context),
+        )
+        check_status(resp.status)
+        return json.loads(resp.tags)
+
+    @retry_on_rpc_failure()
+    def list_rls_principals(
+        self,
+        db_name: str,
+        collection_name: str,
+        timeout: Optional[float] = None,
+        context: Optional[CallContext] = None,
+        **kwargs,
+    ) -> List[str]:
+        req = Prepare.list_rls_principals_request(db_name, collection_name)
+        resp = self._stub.ListRLSPrincipals(
+            req,
+            wait_for_ready=True,
+            timeout=timeout,
+            metadata=_api_level_md(context),
+        )
+        check_status(resp.status)
+        return list(resp.principal_names)
+
+    @retry_on_rpc_failure()
+    def delete_rls_principal_tags(
+        self,
+        db_name: str,
+        collection_name: str,
+        principal_name: str,
+        tag_keys: Optional[List[str]] = None,
+        timeout: Optional[float] = None,
+        context: Optional[CallContext] = None,
+        **kwargs,
+    ):
+        req = Prepare.delete_rls_principal_tags_request(
+            db_name, collection_name, principal_name, tag_keys
+        )
+        resp = self._stub.DeleteRLSPrincipalTags(
+            req,
+            wait_for_ready=True,
+            timeout=timeout,
+            metadata=_api_level_md(context),
+        )
+        check_status(resp)
 
     @retry_on_rpc_failure()
     def create_role(
@@ -3117,6 +3482,46 @@ class GrpcHandler:
             metadata=_api_level_md(context),
         )
         check_status(resp)
+
+    @retry_on_rpc_failure()
+    def list_running_requests(
+        self,
+        db_name: Optional[str] = None,
+        collection_name: Optional[str] = None,
+        user: Optional[str] = None,
+        min_elapsed_ms: int = 0,
+        timeout: Optional[float] = None,
+        context: Optional[CallContext] = None,
+        **kwargs,
+    ) -> ListRunningRequestsResult:
+        req = Prepare.list_running_requests_request(
+            db_name=db_name,
+            collection_name=collection_name,
+            user=user,
+            min_elapsed_ms=min_elapsed_ms,
+        )
+        resp = self._stub.ListRunningRequests(req, timeout=timeout, metadata=_api_level_md(context))
+        check_status(resp.status)
+        result = parse_list_running_requests_result(resp)
+        log_unanswered_request_nodes(result.node_results, "list_running_requests")
+        return result
+
+    @retry_on_rpc_failure()
+    def cancel_requests(
+        self,
+        request_ids: Sequence[str],
+        reason: str = "",
+        user: Optional[str] = None,
+        timeout: Optional[float] = None,
+        context: Optional[CallContext] = None,
+        **kwargs,
+    ) -> CancelRequestsResult:
+        req = Prepare.cancel_requests_request(request_ids, reason=reason, user=user)
+        resp = self._stub.CancelRequests(req, timeout=timeout, metadata=_api_level_md(context))
+        check_status(resp.status)
+        result = parse_cancel_requests_result(resp)
+        log_unanswered_request_nodes(result.node_results, "cancel_requests")
+        return result
 
     @retry_on_rpc_failure()
     def list_resource_groups(

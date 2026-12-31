@@ -20,23 +20,33 @@ from .client import __version__
 from .client.abstract import AnnSearchRequest, RRFRanker, WeightedRanker
 from .client.asynch import SearchFuture
 from .client.bloom_filter import BloomFilterBuilder, build_bloom_filter
+from .client.dql import DQLRequest, DQLResult
 from .client.field_ops import FieldOp, FieldOpType
 from .client.prepare import Prepare
+from .client.roaring_filter import RoaringBitmapBuilder, build_roaring_bitmap
 from .client.search_aggregation import (
     AggregationBucket,
     AggregationHit,
     SearchAggregation,
     TopHits,
 )
+from .client.search_request import SearchRequest
 from .client.search_result import Hit, Hits, SearchResult
 from .client.types import (
     BulkInsertState,
+    CancelRequestsResult,
+    CompactionTaskState,
+    CompactionType,
     DataType,
     FunctionType,
     Group,
     IndexType,
+    ListRunningRequestsResult,
     Replica,
+    RequestNodeResult,
     ResourceGroupInfo,
+    RunningRequest,
+    SegmentState,
     Shard,
     Status,
 )
@@ -102,9 +112,14 @@ __all__ = [
     "AsyncMilvusClient",
     "BloomFilterBuilder",
     "BulkInsertState",
+    "CancelRequestsResult",
     "Collection",
     "CollectionSchema",
+    "CompactionTaskState",
+    "CompactionType",
     "Connections",
+    "DQLRequest",
+    "DQLResult",
     "DataType",
     "DefaultConfig",
     "ExceptionsMessage",
@@ -122,6 +137,7 @@ __all__ = [
     "Index",
     "IndexType",
     "LexicalHighlighter",
+    "ListRunningRequestsResult",
     "MilvusClient",
     "MilvusException",
     "MilvusUnavailableException",
@@ -131,11 +147,16 @@ __all__ = [
     "PyMilvusDeprecationWarning",
     "RRFRanker",
     "Replica",
+    "RequestNodeResult",
     "ResourceGroupInfo",
+    "RoaringBitmapBuilder",
     "Role",
+    "RunningRequest",
     "SearchAggregation",
     "SearchFuture",
+    "SearchRequest",
     "SearchResult",
+    "SegmentState",
     "SemanticHighlighter",
     "Shard",
     "Status",
@@ -144,6 +165,7 @@ __all__ = [
     "WeightedRanker",
     "__version__",
     "build_bloom_filter",
+    "build_roaring_bitmap",
     "connections",
     "create_resource_group",
     "create_user",

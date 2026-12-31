@@ -1,11 +1,16 @@
 """Tests for search and query Prepare methods."""
 
+import json
+
 import numpy as np
-import orjson
 import pytest
 from pymilvus import DataType, Function, FunctionType
 from pymilvus.client.abstract import BaseRanker
-from pymilvus.client.constants import QUERY_ITER_LAST_ELEMENT_OFFSET, QUERY_ITER_LAST_PK
+from pymilvus.client.constants import (
+    ITER_SEARCH_CURSOR_KEY,
+    QUERY_ITER_LAST_ELEMENT_OFFSET,
+    QUERY_ITER_LAST_PK,
+)
 from pymilvus.client.prepare import Prepare
 from pymilvus.client.types import PlaceholderType
 from pymilvus.exceptions import ParamError
@@ -112,7 +117,7 @@ class TestSearchRequestsWithExpr:
         params_dict = None
         for kv in req.search_params:
             if kv.key == "params":
-                params_dict = orjson.loads(kv.value)
+                params_dict = json.loads(kv.value)
                 break
         assert params_dict is not None, "params key missing from search_params"
         assert (
@@ -168,6 +173,30 @@ class TestSearchRequestsWithExpr:
             **kwargs,
         )
         assert req is not None
+
+    def test_search_with_iter_cursor_param(self, basic_search_params):
+        """Test search forwards non-empty search_iter_cursor and omits empty cursor."""
+        req = Prepare.search_requests_with_expr(
+            collection_name="test",
+            data=[[1.0, 2.0]],
+            anns_field="vector",
+            param=basic_search_params,
+            limit=10,
+            **{ITER_SEARCH_CURSOR_KEY: "c1:page1"},
+        )
+        params = {kv.key: kv.value for kv in req.search_params}
+        assert params[ITER_SEARCH_CURSOR_KEY] == "c1:page1"
+
+        empty_req = Prepare.search_requests_with_expr(
+            collection_name="test",
+            data=[[1.0, 2.0]],
+            anns_field="vector",
+            param=basic_search_params,
+            limit=10,
+            **{ITER_SEARCH_CURSOR_KEY: ""},
+        )
+        empty_params = {kv.key: kv.value for kv in empty_req.search_params}
+        assert ITER_SEARCH_CURSOR_KEY not in empty_params
 
     def test_search_with_cluster_id_param(self, basic_search_params):
         """Test search carries cluster_id in search_params."""
@@ -1132,6 +1161,58 @@ class TestQueryRequest:
         params = {kv.key: kv.value for kv in req.query_params}
         assert params[QUERY_ITER_LAST_PK] == "7"
         assert params[QUERY_ITER_LAST_ELEMENT_OFFSET] == "2"
+
+    def test_query_calc_distance_kwarg(self):
+        """calc_distance passed as a top-level kwarg is serialized to JSON."""
+        req = Prepare.query_request(
+            collection_name="test",
+            expr="id > 0",
+            output_fields=["id"],
+            partition_names=[],
+            calc_distance={
+                "metric_type": "IP",
+                "field": "sparse",
+                "vector": {"1": 0.1, "2": 0.2},
+                "output_name": "score",
+            },
+        )
+        params = {kv.key: kv.value for kv in req.query_params}
+        assert json.loads(params["calc_distance"]) == {
+            "metric_type": "IP",
+            "field": "sparse",
+            "vector": {"1": 0.1, "2": 0.2},
+            "output_name": "score",
+        }
+
+    def test_query_calc_distance_expression_string(self):
+        """calc_distance vector in expression form (a string) is serialized as JSON."""
+        req = Prepare.query_request(
+            collection_name="test",
+            expr="id > 0",
+            output_fields=["id"],
+            partition_names=[],
+            calc_distance={
+                "metric_type": "COSINE",
+                "field": "embedding",
+                "vector": "id == 2",
+                "output_name": "distance",
+            },
+        )
+        params = {kv.key: kv.value for kv in req.query_params}
+        assert json.loads(params["calc_distance"])["vector"] == "id == 2"
+
+    def test_query_calc_distance_pre_serialized_string(self):
+        """A pre-serialized JSON string value passes through verbatim."""
+        raw = '{"metric_type":"L2","field":"embedding","vector":[0.1],"output_name":"distance"}'
+        req = Prepare.query_request(
+            collection_name="test",
+            expr="id > 0",
+            output_fields=["id"],
+            partition_names=[],
+            calc_distance=raw,
+        )
+        params = {kv.key: kv.value for kv in req.query_params}
+        assert params["calc_distance"] == raw
 
 
 class TestFunctionSchemas:

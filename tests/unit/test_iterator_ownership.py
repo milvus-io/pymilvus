@@ -4,10 +4,10 @@ import inspect
 import warnings
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
-from pymilvus import PyMilvusDeprecationWarning
+from pymilvus import AsyncMilvusClient, PyMilvusDeprecationWarning
 from pymilvus.client import constants as client_constants
 from pymilvus.client import iterator as client_iterator
 from pymilvus.client import search_iterator as legacy_search_iterator
@@ -44,6 +44,13 @@ def test_query_iterator_compatibility_imports_share_client_owned_classes():
     assert OrmQueryIteratorCursor is ClientQueryIteratorCursor
     assert milvus_client_module.QueryIterator is ClientQueryIterator
     assert collection_module.QueryIterator is ClientQueryIterator
+
+
+def test_async_query_iterator_matches_sync_client_parameters():
+    assert (
+        inspect.signature(AsyncMilvusClient.query_iterator).parameters
+        == inspect.signature(MilvusClient.query_iterator).parameters
+    )
 
 
 def test_client_iterator_package_has_no_orm_imports():
@@ -205,6 +212,36 @@ def test_milvus_client_public_seam_returns_shared_iterator_page():
     assert handler.describe_calls[0][1]["context"] is context
     assert all(call[1]["context"] is context for call in handler.query_calls)
     assert all(call[1]["cluster_id"] == "cluster" for call in handler.query_calls)
+
+
+@pytest.mark.asyncio
+async def test_async_client_iterator_keeps_handler_context_and_cluster_across_pages():
+    handler = _SwitchingQueryHandler()
+    handler._get_schema = AsyncMock(wraps=handler._get_schema)
+    handler.describe_collection = AsyncMock(wraps=handler.describe_collection)
+    handler.query = AsyncMock(wraps=handler.query)
+    client = AsyncMilvusClient(db_name="db")
+    client._handler = handler
+
+    iterator = await client.session("cluster").query_iterator(
+        "collection", filter="pk > 0", client_request_id="request", timeout=2
+    )
+    assert isinstance(iterator, client_iterator.AsyncQueryIterator)
+    assert await iterator.next() == [{"pk": 1, "transport": "before"}]
+    handler.transport = "after"
+    assert await iterator.next() == [{"pk": 2, "transport": "after"}]
+    await iterator.close()
+
+    context = handler.schema_calls[0][1]["context"]
+    assert context.get_db_name() == "db"
+    assert ("client-request-id", "request") in context.to_grpc_metadata()
+    assert len(handler.describe_calls) == 1
+    for name, kwargs in handler.schema_calls + handler.describe_calls + handler.query_calls:
+        assert name == "collection"
+        assert kwargs["context"] is context
+        assert kwargs["cluster_id"] == "cluster"
+        assert kwargs["timeout"] == 2
+    assert handler.close_calls == 0
 
 
 def test_collection_public_seam_returns_shared_iterator_page():

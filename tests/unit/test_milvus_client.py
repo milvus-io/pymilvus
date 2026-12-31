@@ -14,6 +14,8 @@ from pymilvus import (
     FunctionType,
     PyMilvusDeprecationWarning,
     SearchAggregation,
+    SearchRequest,
+    SegmentState,
     StructFieldSchema,
     TopHits,
 )
@@ -364,7 +366,15 @@ class TestMilvusClient:
                     max_capacity=16,
                 )
 
-    def test_add_collection_struct_field(self):
+    @pytest.mark.parametrize(
+        "mapping_kwargs, expected_mapping",
+        [
+            ({}, "template_source"),
+            ({"external_field": "source_metadata"}, "source_metadata"),
+            ({"external_field": ""}, ""),
+        ],
+    )
+    def test_add_collection_struct_field(self, mapping_kwargs, expected_mapping):
         """Test adding nullable struct field calls connection handler."""
         mock_handler = MagicMock()
         mock_handler.get_server_type.return_value = "milvus"
@@ -375,7 +385,9 @@ class TestMilvusClient:
             "pymilvus.client.grpc_handler.GrpcHandler", return_value=mock_handler
         ), patch.object(MilvusClient, "_get_connection", return_value=mock_conn):
             client = MilvusClient()
-            struct_schema = StructFieldSchema(description="schema desc")
+            struct_schema = client.create_struct_field_schema(
+                description="schema desc", external_field="template_source"
+            )
             struct_schema.add_field("score", DataType.FLOAT)
             client.add_collection_struct_field(
                 "test_collection",
@@ -385,6 +397,7 @@ class TestMilvusClient:
                 desc="field desc",
                 mmap_enabled=True,
                 warmup={"policy": "async"},
+                **mapping_kwargs,
             )
 
             mock_conn.add_collection_struct_field.assert_called_once()
@@ -395,6 +408,9 @@ class TestMilvusClient:
             assert added_schema.description == "field desc"
             assert added_schema.params["mmap_enabled"] is True
             assert added_schema.params["warmup"] == {"policy": "async"}
+
+            assert added_schema.external_field == expected_mapping
+            assert struct_schema.external_field == "template_source"
 
 
 class TestMilvusClientSnapshot:
@@ -1194,6 +1210,16 @@ class TestMilvusClientSearchOps:
             client.hybrid_search("col", reqs=[], ranker=MagicMock())
             handler.hybrid_search.assert_called_once()
 
+    def test_hybrid_search_passes_function_chains(self):
+        handler = _make_handler()
+        handler.hybrid_search.return_value = []
+        chain = FunctionChain(FunctionChainStage.L2_RERANK).merge("rrf")
+        with patch("pymilvus.client.grpc_handler.GrpcHandler", return_value=handler):
+            client = MilvusClient()
+            client.hybrid_search("col", reqs=[], function_chains=chain)
+
+        assert handler.hybrid_search.call_args.kwargs["function_chains"] is chain
+
     def test_search_basic_delegates(self):
         handler = _make_handler()
         handler.search.return_value = []
@@ -1201,6 +1227,65 @@ class TestMilvusClientSearchOps:
             client = MilvusClient()
             client.search("col", data=[[0.1, 0.2]])
             handler.search.assert_called_once()
+
+    @pytest.mark.parametrize("use_session", [True, False])
+    def test_typed_search_forwards_call_options(self, mc, use_session):
+        client, handler = mc
+        caller = client.session("pinned") if use_session else client
+        req = SearchRequest("col", ids=1, db_name="archive")
+        result = caller.search(
+            req,
+            timeout=2.5,
+            cluster_id="call",
+            retry_times=2,
+            retry_on_rate_limit=False,
+            client_request_id="cid",
+            rls_principal="alice",
+            skip_rls=False,
+            future_option="new",
+        )
+        assert result is handler.search_with_request.return_value
+        handler.search_with_request.assert_called_once_with(
+            req,
+            timeout=2.5,
+            context=ANY,
+            cluster_id="pinned" if use_session else "call",
+            retry_times=2,
+            retry_on_rate_limit=False,
+            client_request_id="cid",
+            rls_principal="alice",
+            skip_rls=False,
+            future_option="new",
+        )
+        md = dict(handler.search_with_request.call_args.kwargs["context"].to_grpc_metadata())
+        assert md["client-request-id"] == "cid"
+        handler.search.assert_not_called()
+
+    def test_legacy_search_all_positional_and_keyword_calls(self, mc):
+        client, handler = mc
+        client.search("col", [[1.0]], "id>0", 3, ["a"], {}, 1.25, ["p"], "vec")
+        opts = handler.search.call_args.kwargs
+        assert opts["expression"] == "id>0" and opts["timeout"] == 1.25
+        assert opts["limit"] == 3 and opts["partition_names"] == ["p"]
+        client.search(collection_name="col", data=[[1.0]], filter_params={"id": 2})
+        assert handler.search.call_args.kwargs["expr_params"] == {"id": 2}
+        handler.search_with_request.assert_not_called()
+
+    def test_execute_dql_delegates(self, mc):
+        client, handler = mc
+        handler.execute_dql.return_value = []
+        req = SearchRequest("col", ids=1)
+        result = client.execute_dql([req], max_concurrency=2, timeout=1.5, client_request_id="cid")
+        assert result == []
+        handler.execute_dql.assert_called_once_with(
+            [req],
+            max_concurrency=2,
+            timeout=1.5,
+            context=ANY,
+            client_request_id="cid",
+        )
+        md = dict(handler.execute_dql.call_args.kwargs["context"].to_grpc_metadata())
+        assert md["client-request-id"] == "cid"
 
     def test_cluster_id_not_forwarded_to_handler_on_create(self):
         handler = _make_handler()
@@ -1322,6 +1407,7 @@ class TestMilvusClientSession:
         "method_name,args,kwargs",
         [
             ("search", ("col",), {"data": [[0.1, 0.2]]}),
+            ("execute_dql", ([],), {"max_concurrency": 2, "timeout": 1.5}),
             ("hybrid_search", ("col", [], MagicMock()), {"limit": 10}),
             ("query", ("col",), {"filter": "id > 0"}),
             ("query_iterator", ("col",), {"filter": "id > 0", "batch_size": 10}),
@@ -1911,13 +1997,83 @@ class TestMilvusClientMiscOps:
 
     def test_list_loaded_segments(self, mc):
         client, handler = mc
-        handler.get_query_segment_info.return_value = []
-        assert client.list_loaded_segments("col") == []
+        handler.get_query_segment_info.return_value = [
+            MagicMock(
+                segmentID=1,
+                collectionID=2,
+                partitionID=4,
+                num_rows=3,
+                is_sorted=True,
+                state=common_pb2.SegmentState.Flushed,
+                level=common_pb2.SegmentLevel.L1,
+                storage_version=3,
+                index_name="idx",
+                indexID=5,
+                nodeIds=[6],
+                mem_size=7,
+            )
+        ]
+        result = client.list_loaded_segments("col")
+        assert result[0].state is SegmentState.Flushed
 
     def test_list_persistent_segments(self, mc):
         client, handler = mc
+        segment = MagicMock(
+            segmentID=1,
+            collectionID=2,
+            partitionID=4,
+            num_rows=3,
+            is_sorted=True,
+            state=common_pb2.SegmentState.Flushed,
+            level=common_pb2.SegmentLevel.L1,
+            storage_version=3,
+            insert_channel="ch",
+            compaction_from=[10, 11],
+        )
+        handler.get_persistent_segment_infos.return_value = [segment]
+        result = client.list_persistent_segments(
+            "col", states=[SegmentState.Flushed, SegmentState.Dropped]
+        )
+        assert len(result) == 1
+        assert result[0].segment_id == 1
+        assert result[0].collection_id == 2
+        assert result[0].collection_name == "col"
+        assert result[0].num_rows == 3
+        assert result[0].is_sorted is True
+        assert result[0].state is SegmentState.Flushed
+        assert result[0].level == common_pb2.SegmentLevel.L1
+        assert result[0].storage_version == 3
+        assert result[0].partition_id == 4
+        assert result[0].insert_channel == "ch"
+        assert result[0].compaction_from == [10, 11]
+        result[0].compaction_from.append(12)
+        assert segment.compaction_from == [10, 11]
+        handler.get_persistent_segment_infos.assert_called_once_with(
+            "col",
+            states=[SegmentState.Flushed, SegmentState.Dropped],
+            timeout=None,
+            context=ANY,
+        )
+
+    def test_list_segments_defaults_to_all_lifecycle_states(self, mc):
+        client, handler = mc
         handler.get_persistent_segment_infos.return_value = []
-        assert client.list_persistent_segments("col") == []
+        assert client.list_segments("col") == []
+        assert handler.get_persistent_segment_infos.call_args.kwargs["states"] == (
+            SegmentState.Growing,
+            SegmentState.Sealed,
+            SegmentState.Flushing,
+            SegmentState.Flushed,
+            SegmentState.Importing,
+            SegmentState.Dropped,
+        )
+
+    def test_list_compaction_tasks(self, mc):
+        client, handler = mc
+        expected = MagicMock()
+        handler.get_compaction_tasks.return_value = expected
+        assert client.list_compaction_tasks("col") is expected
+        handler.get_compaction_tasks.assert_called_once_with("col", timeout=None, context=ANY)
 
     def test_using_database(self, mc):
         client, handler = mc
@@ -2497,3 +2653,19 @@ class TestGrpcHandlerDumpMessages:
         gen = h.dump_messages(pchannel="ch0", start_message_id=self._START)
         with pytest.raises(MilvusException, match="oneof"):
             next(gen)
+
+
+@pytest.mark.parametrize("condition", [None, {"field": "version", "op": "gt"}])
+def test_milvus_client_conditional_result_indexes(condition):
+    result = MagicMock(upsert_count=2, primary_keys=[42, 44], succ_index=[0, 2], cost=0)
+    handler = _make_handler(upsert_rows=MagicMock(return_value=result))
+    with patch("pymilvus.client.grpc_handler.GrpcHandler", return_value=handler):
+        client = MilvusClient()
+        response = client.upsert(
+            "col", data=[{"id": 42}, {"id": 43}, {"id": 44}], write_condition=condition
+        )
+        assert response["ids"] == [42, 44]
+        if condition is not None:
+            assert response["succ_index"] == [0, 2]
+        else:
+            assert "succ_index" not in response
