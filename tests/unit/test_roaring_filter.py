@@ -812,7 +812,7 @@ def test_roaring_blob_reaches_the_wire_through_the_public_client(mock_grpc_handl
     parsing; that happens after the request is sent, and the request is what is under test here.
     """
     blob = build_roaring_bitmap([1, -1, 1 << 40])
-    expr = "roaring_match(id, {rb})"
+    expr = "membership_match(id, {rb})"
 
     with patch("pymilvus.orm.connections.GrpcHandler", return_value=mock_grpc_handler), patch(
         "pymilvus.client.grpc_handler.GrpcHandler", return_value=mock_grpc_handler
@@ -840,6 +840,7 @@ def test_roaring_blob_reaches_the_wire_through_the_public_client(mock_grpc_handl
     for route, call in sent.items():
         assert call is not None, f"the client never sent a {route} request"
         request = call[0][0]
+        assert (request.dsl if route == "search" else request.expr) == expr, route
         value = request.expr_template_values["rb"]
         assert value.WhichOneof("val") == "bytes_val", route
         assert value.bytes_val == blob, route
@@ -848,7 +849,7 @@ def test_roaring_blob_reaches_the_wire_through_the_public_client(mock_grpc_handl
 def test_roaring_blob_reaches_query_search_and_delete_requests():
     """The blob must arrive as protobuf bytes -- not base64, not a string -- on every path."""
     blob = build_roaring_bitmap([1, -1, 1 << 40])
-    expr = "roaring_match(id, {rb})"
+    expr = "membership_match(id, {rb}, type=roaring)"
 
     query = Prepare.query_request("coll", expr, [], None, expr_params={"rb": blob})
     delete = Prepare.delete_request("coll", expr, None, 0, expr_params={"rb": blob})
@@ -862,6 +863,9 @@ def test_roaring_blob_reaches_query_search_and_delete_requests():
         expr_params={"rb": blob},
     )
 
+    assert query.expr == expr
+    assert delete.expr == expr
+    assert search.dsl == expr
     for request in (query, delete, search):
         assert request.expr_template_values["rb"].bytes_val == blob
         assert request.expr_template_values["rb"].WhichOneof("val") == "bytes_val"
