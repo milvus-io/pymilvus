@@ -116,6 +116,7 @@ class _QueryIteratorBase:
         self._limit = limit
         self.__check_set_reduce_stop_for_best()
         self._returned_count = 0
+        self._exhausted = self._limit == 0
         self.__setup__pk_prop()
         self.__set_up_expr(expr)
         self._next_id = None
@@ -145,6 +146,7 @@ class _QueryIteratorBase:
         self.__update_cursor(res)
         remaining = self._query_options[OFFSET] - len(res)
         if not res:
+            self._exhausted = True
             log.info("seek offset has drained all matched results for query iterator, break")
         if not res or remaining <= 0:
             self._query_options[OFFSET] = 0
@@ -354,6 +356,9 @@ class _QueryIteratorBase:
         self.__update_cursor(ret)
         io_operation(self.__save_pk_cursor, "failed to save pk cursor")
         self._returned_count += len(ret)
+        if len(ret) == 0 or (self._limit != UNLIMITED and self._returned_count >= self._limit):
+            self._exhausted = True
+            iterator_cache.release_cache(self._cache_id_in_use)
         return ret
 
     def __check_reached_limit(self, ret: list):
@@ -466,14 +471,25 @@ class QueryIterator(_QueryIteratorBase):
         )
         if not self._restore_checkpoint():
             self._consume_timestamp(handler.query(**self._timestamp_query_kwargs()))
-            while seek_params := self._seek_query_kwargs():
+            while not self._exhausted and (seek_params := self._seek_query_kwargs()):
                 self._consume_seek(handler.query(**seek_params))
 
     def next(self):
+        if self._exhausted:
+            return []
         batch = self._cached_batch()
         if batch is None:
             batch = self._consume_page(self._handler.query(**self._page_query_kwargs()))
         return self._finalize_batch(batch)
+
+    def __iter__(self) -> QueryIterator:
+        return self
+
+    def __next__(self):
+        batch = self.next()
+        if not batch:
+            raise StopIteration
+        return batch
 
     def close(self) -> None:
         self._close()

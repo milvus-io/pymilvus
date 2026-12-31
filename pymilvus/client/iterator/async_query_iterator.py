@@ -68,12 +68,14 @@ class AsyncQueryIterator(_QueryIteratorBase):
         iterator._handler = handler
         if not iterator._restore_checkpoint():
             iterator._consume_timestamp(await handler.query(**iterator._timestamp_query_kwargs()))
-            while seek_params := iterator._seek_query_kwargs():
+            while not iterator._exhausted and (seek_params := iterator._seek_query_kwargs()):
                 iterator._consume_seek(await handler.query(**seek_params))
         return iterator
 
     async def next(self) -> list[dict]:
         """Return the next batch, or an empty list when the iterator is exhausted."""
+        if self._exhausted:
+            return []
         batch = self._cached_batch()
         if batch is None:
             batch = self._consume_page(await self._handler.query(**self._page_query_kwargs()))
