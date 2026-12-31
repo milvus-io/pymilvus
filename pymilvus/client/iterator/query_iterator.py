@@ -319,6 +319,9 @@ class _QueryIteratorBase:
             ) from ose
         except ValueError as e:
             raise ParamError(message=f"cannot parse input cp session_ts:{lines[0]}") from e
+        # The saved cursor already sits past the offset, so pages must not skip it again.
+        if OFFSET in self._query_options:
+            self._query_options[OFFSET] = 0
         return True
 
     def get_cursor(self) -> QueryIteratorCursor:
