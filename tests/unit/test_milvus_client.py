@@ -997,6 +997,37 @@ class TestMilvusClientCRUD:
             with pytest.raises(ParamError):
                 client.query("col", filter="id > 0", ids=[1, 2])
 
+    def test_query_unknown_kwarg_raises(self):
+        handler = _make_handler()
+        with patch("pymilvus.client.grpc_handler.GrpcHandler", return_value=handler):
+            client = MilvusClient()
+            # direction/order_by_desc are not query options (descending order
+            # is order_by=["id:desc"]); they must not be silently ignored.
+            with pytest.raises(TypeError, match="direction"):
+                client.query("col", filter="id > 0", direction="DESC")
+            with pytest.raises(TypeError, match="completely_made_up_kwarg"):
+                client.query("col", filter="id > 0", completely_made_up_kwarg=True)
+            handler.query.assert_not_called()
+
+    def test_query_known_kwargs_pass_through(self):
+        handler = _make_handler()
+        handler.query.return_value = [{"id": 1}]
+        with patch("pymilvus.client.grpc_handler.GrpcHandler", return_value=handler):
+            client = MilvusClient()
+            result = client.query(
+                "col",
+                filter="id > 0",
+                limit=10,
+                offset=5,
+                order_by=["id:desc"],
+                consistency_level="Strong",
+            )
+            assert result == [{"id": 1}]
+            _, kwargs = handler.query.call_args
+            assert kwargs["limit"] == 10
+            assert kwargs["offset"] == 5
+            assert kwargs["order_by"] == ["id:desc"]
+
     def test_query_non_string_filter_raises(self):
         handler = _make_handler()
         with patch("pymilvus.client.grpc_handler.GrpcHandler", return_value=handler):

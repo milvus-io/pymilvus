@@ -1253,6 +1253,15 @@ class TestAsyncMilvusClientDataOps:
         mock_handler.search.assert_called_once()
 
     @pytest.mark.asyncio
+    async def test_query_unknown_kwarg_raises(self, client_and_handler):
+        """Unknown query kwargs must raise instead of being silently dropped."""
+        client, mock_handler = client_and_handler
+        mock_handler.query = AsyncMock(return_value=[])
+        with pytest.raises(TypeError, match="direction"):
+            await client.query("test_collection", filter="id > 0", direction="DESC")
+        mock_handler.query.assert_not_called()
+
+    @pytest.mark.asyncio
     async def test_query(self, client_and_handler):
         """Test query method."""
         client, mock_handler = client_and_handler
