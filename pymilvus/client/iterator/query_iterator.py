@@ -448,7 +448,7 @@ class QueryIterator(_QueryIteratorBase):
     ) -> None:
         self._handler = handler
         collection = handler.describe_collection(
-            collection_name, context=context, **(rpc_options or {})
+            collection_name, timeout=timeout, context=context, **(rpc_options or {})
         )
         self._validate_batch_size(batch_size)
         super().__init__(

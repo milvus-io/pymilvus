@@ -926,7 +926,7 @@ class MilvusClient(BaseMilvusClient):
         if search_params is None:
             search_params = {}
         if METRIC_TYPE not in search_params:
-            indexes = conn.list_indexes(collection_name, context=context)
+            indexes = conn.list_indexes(collection_name, timeout=timeout, context=context)
             for index in indexes:
                 if anns_field == index.index_name:
                     params = index.params
