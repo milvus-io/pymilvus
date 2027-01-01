@@ -4,7 +4,7 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 
 import numpy as np
 
-from pymilvus.client.types import DataType
+from pymilvus.client.types import DataType, LazyRowList
 from pymilvus.exceptions import MilvusException
 from pymilvus.grpc_gen import common_pb2, schema_pb2
 
@@ -42,7 +42,7 @@ def _dense_result_slice_width(dtype: DataType, dim: int) -> Optional[int]:
     return row_width(dtype, dim)
 
 
-class HybridHits(list):
+class HybridHits(LazyRowList):
     ids: List[Union[str, int]]
     distances: List[float]
     lazy_field_data: List[schema_pb2.FieldData]
@@ -143,7 +143,8 @@ class HybridHits(list):
 
     def materialize(self):
         if not self.has_materialized:
-            n = len(self)
+            # Hits the caller appended have no data in this result.
+            n = min(len(self), len(self.ids))
             for column, field_data in enumerate(self.lazy_field_data):
                 field_name = field_data.field_name
 

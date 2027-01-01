@@ -11,6 +11,7 @@
 
 """Comprehensive tests for pymilvus/client/types.py"""
 
+import operator
 from unittest.mock import MagicMock
 
 import numpy as np
@@ -1218,3 +1219,66 @@ class TestHybridExtraList:
         hel = HybridExtraList([field_data], [{}, {}])
 
         assert hel[1]["vec"] == [b"cd"]
+
+
+# TestHybridExtraListCombine
+class TestHybridExtraListCombine:
+    @staticmethod
+    def _query_result(*ids):
+        """Rows as query() builds them: scalars decoded, vector and dynamic field lazy."""
+        vector = schema_pb2.FieldData(
+            type=DataType.FLOAT_VECTOR,
+            field_name="vector",
+            vectors=schema_pb2.VectorField(
+                dim=2,
+                float_vector=schema_pb2.FloatArray(data=[float(i) for i in ids for _ in range(2)]),
+            ),
+        )
+        meta = schema_pb2.FieldData(
+            type=DataType.JSON,
+            field_name="$meta",
+            is_dynamic=True,
+            scalars=schema_pb2.ScalarField(
+                json_data=schema_pb2.JSONArray(data=[b'{"title":"doc-%d"}' % i for i in ids])
+            ),
+        )
+        return HybridExtraList([vector, meta], [{"id": i, "vector": None} for i in ids])
+
+    @staticmethod
+    def _rows(*ids):
+        return [{"id": i, "vector": [float(i)] * 2, "title": f"doc-{i}"} for i in ids]
+
+    def test_concatenation_keeps_lazy_fields(self):
+        assert self._query_result(1, 2) + self._query_result(3) == self._rows(1, 2, 3)
+        assert self._query_result(1) + self._rows(2) == self._rows(1, 2)
+        assert self._rows(1) + self._query_result(2, 3) == self._rows(1, 2, 3)
+
+    def test_concatenation_leaves_operands_unchanged(self):
+        left, right = self._query_result(1), self._query_result(2)
+        _ = left + right
+        assert list(left) == self._rows(1)
+        assert list(right) == self._rows(2)
+
+    def test_concatenation_rejects_non_lists(self):
+        with pytest.raises(TypeError):
+            operator.add(self._query_result(1), ({"id": 2},))
+        with pytest.raises(TypeError):
+            operator.add(({"id": 2},), self._query_result(1))
+
+    def test_added_rows_are_returned_as_given(self):
+        rows = self._query_result(1, 2)
+        rows += self._query_result(3)
+        rows.extend(self._rows(4))
+        rows.append(self._rows(5)[0])
+
+        assert rows[-1] == self._rows(5)[0]
+        assert list(rows) == self._rows(1, 2, 3, 4, 5)
+        with pytest.raises(IndexError):
+            _ = rows[5]
+        with pytest.raises(IndexError):
+            _ = rows[-6]
+
+    def test_insert_keeps_fields_with_their_row(self):
+        rows = self._query_result(1, 2)
+        rows.insert(0, self._rows(9)[0])
+        assert list(rows) == self._rows(9, 1, 2)

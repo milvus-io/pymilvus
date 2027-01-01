@@ -1,5 +1,7 @@
+import functools
 import json
 import logging
+import operator
 import os
 import random
 import struct
@@ -1316,3 +1318,62 @@ class TestLegacyDetails:
         assert "vector" not in hits.get_raw_item(2)["entity"]
         response.fields_data[0].vectors.sparse_float_vector.contents[1] = good
         assert [hit["entity"]["vector"] for hit in hits] == [{7: 0.5}] * 3
+
+
+class TestCombineHits:
+    @staticmethod
+    def _search_result(*ids):
+        """One hit per query, with a lazy vector and a lazy dynamic field."""
+        meta = schema_pb2.FieldData(
+            type=DataType.JSON,
+            field_name="$meta",
+            is_dynamic=True,
+            scalars=schema_pb2.ScalarField(
+                json_data=schema_pb2.JSONArray(data=[b'{"title":"doc-%d"}' % i for i in ids])
+            ),
+        )
+        vector = _make_vector_field(
+            DataType.FLOAT_VECTOR, "vector", 2, [float(i) for i in ids for _ in range(2)]
+        )
+        return SearchResult(
+            schema_pb2.SearchResultData(
+                fields_data=[vector, meta],
+                num_queries=len(ids),
+                topks=[1] * len(ids),
+                ids=schema_pb2.IDs(int_id=schema_pb2.LongArray(data=ids)),
+                scores=[0.5] * len(ids),
+            )
+        )
+
+    @staticmethod
+    def _hits(*ids):
+        return [
+            {
+                "id": i,
+                "distance": 0.5,
+                "entity": {"vector": [float(i)] * 2, "title": f"doc-{i}"},
+            }
+            for i in ids
+        ]
+
+    def test_concatenation_keeps_lazy_fields(self):
+        assert self._search_result(1)[0] + self._search_result(2)[0] == self._hits(1, 2)
+        assert self._search_result(1)[0] + self._hits(2) == self._hits(1, 2)
+        assert self._hits(1) + self._search_result(2)[0] == self._hits(1, 2)
+        assert functools.reduce(operator.add, self._search_result(1, 2), []) == self._hits(1, 2)
+
+    def test_added_hits_do_not_take_fields_from_the_next_query(self):
+        hits = self._search_result(1, 2)[0]
+        hits += self._search_result(7)[0]
+        hits.append(self._hits(8)[0])
+        assert list(hits) == self._hits(1, 7, 8)
+
+    def test_insert_keeps_fields_with_their_hit(self):
+        hits = self._search_result(1, 2)[0]
+        hits.insert(0, self._hits(9)[0])
+        assert list(hits) == self._hits(9, 1)
+
+    def test_shortened_hits_can_still_be_read(self):
+        hits = self._search_result(1)[0]
+        hits.clear()
+        assert list(hits) == []
