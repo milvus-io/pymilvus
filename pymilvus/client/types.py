@@ -1201,7 +1201,27 @@ Attributes:
 """
 
 
-class HybridExtraList(list):
+class LazyRowList(list):
+    """
+    A list whose rows are decoded on access.
+
+    ``list`` concatenates the stored rows without going through ``__iter__``,
+    which would leave their lazy fields out of the new list, and ``insert`` moves
+    rows away from the position they are decoded by.
+    """
+
+    def __add__(self, other: Any) -> List[Any]:
+        return list(self) + (list(other) if isinstance(other, LazyRowList) else other)
+
+    def __radd__(self, other: Any) -> List[Any]:
+        return other + list(self)
+
+    def insert(self, index: int, row: Any) -> None:
+        self.materialize()
+        super().insert(index, row)
+
+
+class HybridExtraList(LazyRowList):
     """
     A list that holds partially eager and partially lazy row data.
 
@@ -1317,15 +1337,16 @@ class HybridExtraList(list):
                 results.append(row)
             return results
 
-        if self._materialized_bitmap[index]:
-            return super().__getitem__(index)
-
-        self._pre_materialize_float_vector()
-
+        row = super().__getitem__(index)
         if index < 0:
             index = len(self) + index
 
-        row = super().__getitem__(index)
+        # Rows the caller appended are past the bitmap and have nothing to decode.
+        if index >= len(self._materialized_bitmap) or self._materialized_bitmap[index]:
+            return row
+
+        self._pre_materialize_float_vector()
+
         lazy_index = row.pop("_original_idx", index)
         for field_data in self._lazy_field_data:
             self._extract_lazy_fields(lazy_index, field_data, row)
