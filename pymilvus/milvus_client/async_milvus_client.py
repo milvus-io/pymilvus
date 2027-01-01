@@ -1149,8 +1149,16 @@ class AsyncMilvusClient(BaseMilvusClient):
         collection_name: str,
         partition_names: Optional[List[str]] = None,
         timeout: Optional[float] = None,
+        partition_name: Optional[str] = None,
         **kwargs,
     ):
+        if partition_name:
+            if partition_names:
+                raise ParamError(
+                    message="partition_name and partition_names cannot be used together"
+                )
+            partition_names = [partition_name]
+
         conn = await self._get_connection()
         state = await conn.get_load_state(
             collection_name,
