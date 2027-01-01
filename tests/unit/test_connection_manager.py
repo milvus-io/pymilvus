@@ -213,6 +213,31 @@ class TestConnectionConfig:
                 None,
                 {"address": "host:19530", "token": "user:pass", "db_name": ""},
             ),
+            # URI credentials are decoded once; explicit tokens remain literal.
+            (
+                "https://user%40example.com:p%40ss%2Fword%23%3F@host:19530",
+                None,
+                None,
+                {"address": "host:19530", "token": "user@example.com:p@ss/word#?", "db_name": ""},
+            ),
+            (
+                "https://user%2Bname:literal%2540%2Bplus@host:19530",
+                None,
+                None,
+                {"address": "host:19530", "token": "user+name:literal%40+plus", "db_name": ""},
+            ),
+            (
+                "https://token%40example.com@host:19530",
+                None,
+                None,
+                {"address": "host:19530", "token": "token@example.com", "db_name": ""},
+            ),
+            (
+                "https://user:pass@host:19530",
+                "literal%40+plus",
+                None,
+                {"address": "host:19530", "token": "literal%40+plus", "db_name": ""},
+            ),
             # URI with database path
             (
                 "https://host:19530/mydb",

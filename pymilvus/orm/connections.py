@@ -97,7 +97,9 @@ class Connections(metaclass=SingleInstanceMetaClass):
             self._env_uri = (address, parsed_uri)
 
             default_conn_config = {
-                "user": parsed_uri.username if parsed_uri.username is not None else "",
+                "user": (
+                    parse.unquote(parsed_uri.username) if parsed_uri.username is not None else ""
+                ),
                 "address": address,
             }
         else:
@@ -425,8 +427,8 @@ class Connections(metaclass=SingleInstanceMetaClass):
 
             if parsed_uri is not None:
                 # Extract user and password from uri
-                user = parsed_uri.username or user
-                password = parsed_uri.password or password
+                user = parse.unquote(parsed_uri.username) if parsed_uri.username else user
+                password = parse.unquote(parsed_uri.password) if parsed_uri.password else password
 
                 # Extract db_name from URI path only if appropriate
                 # Priority:
@@ -451,8 +453,8 @@ class Connections(metaclass=SingleInstanceMetaClass):
             addr, parsed_uri = self._env_uri
             kwargs["address"] = addr
 
-            user = parsed_uri.username if parsed_uri.username is not None else ""
-            password = parsed_uri.password if parsed_uri.password is not None else ""
+            user = parse.unquote(parsed_uri.username) if parsed_uri.username is not None else ""
+            password = parse.unquote(parsed_uri.password) if parsed_uri.password is not None else ""
 
             # Set secure=True if https scheme
             if parsed_uri.scheme == "https":
