@@ -14,7 +14,7 @@ import weakref
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, ClassVar, Dict, Optional, Tuple
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
 import grpc
 
@@ -212,9 +212,9 @@ class ConnectionConfig:
         # Extract token from credentials if present
         uri_token = ""
         if parsed.username:
-            uri_token = parsed.username
+            uri_token = unquote(parsed.username)
             if parsed.password:
-                uri_token = f"{parsed.username}:{parsed.password}"
+                uri_token = f"{unquote(parsed.username)}:{unquote(parsed.password)}"
 
         # Extract db_name from path (first segment)
         uri_db_name = ""
