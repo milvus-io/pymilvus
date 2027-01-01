@@ -83,6 +83,14 @@ class TestMktsFromHybridts:
         expected = (physical_ms + 500) << LOGICAL_BITS
         assert result == expected
 
+    def test_with_timedelta_of_seconds_and_days(self):
+        physical_ms = 1000
+        hybridts = physical_ms << LOGICAL_BITS
+        delta = timedelta(days=1, seconds=5, milliseconds=250)
+        result = utils.mkts_from_hybridts(hybridts, delta=delta)
+        expected = (physical_ms + 86_405_250) << LOGICAL_BITS
+        assert result == expected
+
     def test_with_both_milliseconds_and_delta(self):
         physical_ms = 1000
         hybridts = physical_ms << LOGICAL_BITS
@@ -137,6 +145,13 @@ class TestMktsFromUnixtime:
         delta = timedelta(microseconds=500000)  # 500ms
         result = utils.mkts_from_unixtime(epoch, delta=delta)
         expected = 1500 << LOGICAL_BITS
+        assert result == expected
+
+    def test_with_timedelta_of_seconds(self):
+        epoch = 1.0
+        delta = timedelta(seconds=10)
+        result = utils.mkts_from_unixtime(epoch, delta=delta)
+        expected = 11000 << LOGICAL_BITS
         assert result == expected
 
     def test_with_both_milliseconds_and_delta(self):
