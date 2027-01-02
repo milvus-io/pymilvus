@@ -121,10 +121,15 @@ def sparse_rows_to_proto(data: SparseMatrixInputType) -> schema_types.SparseFloa
                 )
             if math.isnan(v):
                 raise ParamError(message="sparse vector value must not be NaN")
+            if math.isinf(v):
+                raise ParamError(message="sparse vector value must be a finite float32")
         n = len(sorted_pairs)
         # Pack all pairs at once: interleaved (uint32 index, float value) pairs
         fmt = f"<{'If' * n}"
-        return struct.pack(fmt, *itertools.chain.from_iterable(sorted_pairs))
+        try:
+            return struct.pack(fmt, *itertools.chain.from_iterable(sorted_pairs))
+        except OverflowError as exc:
+            raise ParamError(message="sparse vector value must be a finite float32") from exc
 
     if not entity_is_sparse_matrix(data):
         raise ParamError(message="input must be a sparse matrix in supported format")

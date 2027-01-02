@@ -6,9 +6,10 @@ from unittest.mock import MagicMock, patch
 import numpy as np
 import pytest
 from pymilvus.client import entity_helper
+from pymilvus.client.prepare import Prepare
 from pymilvus.client.types import DataType
-from pymilvus.exceptions import DataNotMatchException
-from pymilvus.grpc_gen import schema_pb2
+from pymilvus.exceptions import DataNotMatchException, ParamError
+from pymilvus.grpc_gen import common_pb2, schema_pb2
 from pymilvus.grpc_gen import schema_pb2 as schema_types
 from scipy.sparse import csr_matrix
 
@@ -87,6 +88,48 @@ class TestEntityHelperSparse:
         assert isinstance(proto, schema_pb2.SparseFloatArray)
         assert len(proto.contents) == 2
         assert proto.dim == 3
+
+    @pytest.mark.parametrize("value", [float("inf"), float("-inf"), 1e100])
+    @pytest.mark.parametrize("format_name", ["dict", "pairs", "csr"])
+    def test_sparse_search_rejects_nonfinite_float32(self, value, format_name):
+        if format_name == "dict":
+            data = [{0: 0.5}, {1: value}]
+        elif format_name == "pairs":
+            data = [[(0, 0.5)], [(1, value)]]
+        else:
+            data = csr_matrix([[0.5, 0.0], [0.0, value]], dtype=np.float64)
+
+        with pytest.raises(ParamError, match="finite float32"):
+            Prepare.search_requests_with_expr(
+                collection_name="test_collection",
+                anns_field="sparse",
+                param={"metric_type": "IP"},
+                limit=2,
+                data=data,
+            )
+
+    @pytest.mark.parametrize("format_name", ["dict", "pairs", "csr"])
+    def test_sparse_search_accepts_finite_float32_boundaries(self, format_name):
+        near_zero = float(np.nextafter(np.float32(0.0), np.float32(1.0)))
+        maximum = float(np.finfo(np.float32).max)
+        if format_name == "dict":
+            data = [{0: near_zero, 1: maximum}]
+        elif format_name == "pairs":
+            data = [[(0, near_zero), (1, maximum)]]
+        else:
+            data = csr_matrix([[near_zero, maximum]], dtype=np.float64)
+
+        request = Prepare.search_requests_with_expr(
+            collection_name="test_collection",
+            anns_field="sparse",
+            param={"metric_type": "IP"},
+            limit=2,
+            data=data,
+        )
+        group = common_pb2.PlaceholderGroup.FromString(request.placeholder_group)
+        assert list(group.placeholders[0].values) == [
+            struct.pack("<IfIf", 0, near_zero, 1, maximum)
+        ]
 
     def test_sparse_proto_to_rows(self):
         """Test converting protobuf sparse vectors back to rows"""
