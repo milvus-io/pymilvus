@@ -2,9 +2,11 @@ from contextlib import ExitStack
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import pytest
 from pymilvus.bulk_writer.constants import BulkFileType
 from pymilvus.bulk_writer.remote_bulk_writer import RemoteBulkWriter
 from pymilvus.client.types import DataType
+from pymilvus.exceptions import MilvusException
 from pymilvus.orm.schema import CollectionSchema, FieldSchema
 
 
@@ -123,6 +125,31 @@ class TestRemoteBulkWriter:
         assert "\\" not in kwargs["object_name"]
         mock_local_rm.assert_called_once_with(str(jsonl_file))
         assert writer.batch_files[0][0] == uploaded_files[0]
+
+    def test_commit_raises_upload_error(self, tmp_path):
+        writer = RemoteBulkWriter(
+            schema=self._simple_schema(),
+            remote_path="bulk/test",
+            connect_param=None,
+            file_type=BulkFileType.JSON,
+            local_path=str(tmp_path),
+        )
+        writer.append_row({"id": 1, "vector": [1.0, 2.0, 3.0, 4.0]})
+
+        with ExitStack() as stack:
+            stack.enter_context(patch.object(writer, "_bucket_exists", return_value=True))
+            stack.enter_context(patch.object(writer, "_object_exists", return_value=False))
+            upload = stack.enter_context(
+                patch.object(writer, "_upload_object", side_effect=OSError("upload denied"))
+            )
+            with pytest.raises(
+                MilvusException, match="Failed to upload files, error: upload denied"
+            ):
+                writer.commit()
+
+        upload.assert_called_once()
+        assert writer.buffer_row_count == 0
+        assert writer.batch_files == []
 
     def test_upload_jsonl_file_with_relative_local_path(self, tmp_path, monkeypatch):
         monkeypatch.chdir(tmp_path)
