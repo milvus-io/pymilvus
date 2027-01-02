@@ -152,6 +152,32 @@ class TestAsyncMilvusClientNewFeatures:
         mock_handler.get_loading_progress.assert_not_called()
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("partition", [{"partition_name": "p1"}, {"partition_names": ["p1"]}])
+    async def test_get_load_state_of_a_partition(self, client_and_handler, partition):
+        """Test get_load_state asks for the given partition, not for the collection"""
+        client, mock_handler = client_and_handler
+        mock_handler.get_load_state = AsyncMock(return_value=LoadState.Loading)
+        mock_handler.get_loading_progress = AsyncMock(return_value=75)
+
+        await client.get_load_state("test_collection", **partition)
+
+        assert mock_handler.get_load_state.call_args.args == ("test_collection", ["p1"])
+        assert mock_handler.get_loading_progress.call_args.args == ("test_collection", ["p1"])
+
+    @pytest.mark.asyncio
+    async def test_get_load_state_rejects_both_partition_arguments(self, client_and_handler):
+        """Test get_load_state rejects partition_name together with partition_names"""
+        client, mock_handler = client_and_handler
+        mock_handler.get_load_state = AsyncMock()
+
+        with pytest.raises(ParamError, match="cannot be used together"):
+            await client.get_load_state(
+                "test_collection", partition_names=["p1"], partition_name="p2"
+            )
+
+        mock_handler.get_load_state.assert_not_called()
+
+    @pytest.mark.asyncio
     async def test_describe_collection_with_struct_array_fields(self, client_and_handler):
         """Test describe_collection converts struct_array_fields to user-friendly format"""
         client, mock_handler = client_and_handler
