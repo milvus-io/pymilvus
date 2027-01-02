@@ -341,7 +341,8 @@ def _optimal_num_bytes(count: int, fpr: float) -> int:
 
 def _validate_fpr(fpr: float) -> float:
     if (
-        not isinstance(fpr, (int, float))
+        isinstance(fpr, bool)
+        or not isinstance(fpr, (int, float))
         or not math.isfinite(fpr)
         or not _MIN_FPR <= fpr <= _MAX_FPR
     ):

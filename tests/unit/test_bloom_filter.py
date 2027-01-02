@@ -436,3 +436,9 @@ def test_oversubscribed_filter_still_correct():
     bloom_filter._fill_scalar(reference, members, bloom_filter._DOMAIN_INT64, 1)
 
     assert blob[bloom_filter._HEADER_SIZE :] == bytes(reference)[bloom_filter._HEADER_SIZE :]
+
+
+@pytest.mark.parametrize("bad_fpr", [True, False])
+def test_validate_fpr_rejects_bool(bad_fpr):
+    with pytest.raises(ParamError):
+        bloom_filter._validate_fpr(bad_fpr)
