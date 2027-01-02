@@ -1152,6 +1152,12 @@ class AsyncMilvusClient(BaseMilvusClient):
         partition_name: Optional[str] = None,
         **kwargs,
     ):
+        """Get the load state of a collection or of some of its partitions.
+
+        The argument order differs from MilvusClient.get_load_state: the second positional
+        argument here is partition_names (a list), not partition_name. Pass partition_name
+        as a keyword argument.
+        """
         if partition_name:
             if partition_names:
                 raise ParamError(
